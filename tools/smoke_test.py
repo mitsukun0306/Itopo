@@ -87,7 +87,8 @@ hidden = seed.create_offer(main.Offer(name="割り振っていない案件", url
                                       selector="#get-btn"))
 taro = seed.create_user("taro", "taropass1", "太郎")
 # テスト6: ポイントサイトの自動ログイン（入力欄は自動で探させるのでセレクタは空）
-site = seed.create_site(main.Site(name="テスト用ポイントサイト", login_url="http://site.localhost:8765/login.html"))
+site = seed.create_site(main.Site(name="テスト用ポイントサイト", login_url="http://site.localhost:8765/login.html",
+                                  logged_out_selector="a[href*='login']"))
 seed.set_credential(site.id, taro.id, "taro@example.jp", "point-pass")
 test_offers.append(seed.create_offer(main.Offer(
     name="テスト6: ログインが必要な案件", url="http://site.localhost:8765/members.html",
@@ -284,6 +285,8 @@ def _():
     def cb():
         check("テスト5: ボタンが無いと「ログインする」案内が出る",
               dv.state == "notfound" and win.detail.status_button.isVisible(), dv.state)
+        check("テスト5: 自動ログインできない理由（ポイントサイト未設定）が出る",
+              "ポイントサイトが設定されていない" in win.detail.status_label.text(), win.detail.status_label.text())
     wait_until(lambda: dv.state == "notfound", cb)
 
 @step
@@ -314,6 +317,7 @@ dv.state_changed.connect(states.append)
 def _():
     opened.clear()
     states.clear()
+    dv.wait_ms = 60000  # 「未ログインの目印」があれば待たずにすぐ判断できること
     win.show_offer(offers[5])
     def cb():
         check("テスト6: 未ログインならログイン画面で自動ログインする", "logging_in" in states, str(states))

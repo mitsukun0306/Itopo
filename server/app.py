@@ -51,6 +51,7 @@ class SiteIn(BaseModel):
     username_selector: str = ""
     password_selector: str = ""
     submit_selector: str = ""
+    logged_out_selector: str = ""
 
 
 class CredentialIn(BaseModel):
@@ -84,13 +85,16 @@ def _user_out(row) -> dict:
 def _offer_out(row) -> dict:
     return {"id": row.id, "name": row.name, "reward": row.reward, "description": row.description,
             "conditions": row.conditions, "url": row.url, "selector": row.selector,
-            "site_id": row.site_id}
+            "site_id": row.site_id,
+            # 未ログインの目印（アプリが案件ページで使う）。サイト未設定なら空
+            "logged_out_selector": getattr(row, "logged_out_selector", None) or ""}
 
 
 def _site_out(row) -> dict:
     return {"id": row.id, "name": row.name, "login_url": row.login_url,
             "username_selector": row.username_selector, "password_selector": row.password_selector,
-            "submit_selector": row.submit_selector, "has_shared_login": row.shared_login_enc is not None}
+            "submit_selector": row.submit_selector, "logged_out_selector": row.logged_out_selector,
+            "has_shared_login": row.shared_login_enc is not None}
 
 
 def _check_password(pw: str):
@@ -196,8 +200,12 @@ def create_app(engine=None) -> FastAPI:
         return _user_out(user)
 
     # ---------- 一般ユーザー（自分の案件だけ） ----------
+    def _offers_select():
+        return (select(db.offers, db.sites.c.logged_out_selector)
+                .outerjoin(db.sites, db.sites.c.id == db.offers.c.site_id))
+
     def _my_offers_query(user):
-        return (select(db.offers)
+        return (_offers_select()
                 .join(db.assignments, db.assignments.c.offer_id == db.offers.c.id)
                 .where(db.assignments.c.user_id == user.id)
                 .order_by(db.offers.c.id))
@@ -218,7 +226,8 @@ def create_app(engine=None) -> FastAPI:
         """割り振られた案件のポイントサイトに自動ログインするための情報（本人の分か全員共通の分）"""
         offer = conn.execute(_my_offers_query(user).where(db.offers.c.id == offer_id)).first()
         if offer is None or offer.site_id is None:
-            raise HTTPException(404, "この案件にはポイントサイトのログイン設定がありません")
+            raise HTTPException(404, "この案件にはポイントサイトが設定されていないため、自動ログインできません"
+                                     "（管理者: 案件の編集で「ポイントサイト」を選んでください）")
         site = conn.execute(select(db.sites).where(db.sites.c.id == offer.site_id)).first()
         cred = conn.execute(select(db.site_credentials).where(
             db.site_credentials.c.site_id == site.id, db.site_credentials.c.user_id == user.id)).first()
@@ -227,19 +236,20 @@ def create_app(engine=None) -> FastAPI:
         elif site.shared_login_enc is not None:
             login_enc, password_enc = site.shared_login_enc, site.shared_password_enc
         else:
-            raise HTTPException(404, "ポイントサイトのログイン情報が登録されていません。管理者に連絡してください")
+            raise HTTPException(404, "ポイントサイトのログイン情報が登録されていないため、自動ログインできません"
+                                     "（管理者: 「ポイントサイト」タブの「ログイン情報」で登録してください）")
         return {**_site_out(site), "login_id": decrypt(login_enc), "password": decrypt(password_enc)}
 
     # ---------- 管理者: 案件 ----------
     @app.get("/api/admin/offers")
     def admin_list_offers(_=Depends(admin_user), conn=Depends(conn_dep)):
-        return [_offer_out(r) for r in conn.execute(select(db.offers).order_by(db.offers.c.id))]
+        return [_offer_out(r) for r in conn.execute(_offers_select().order_by(db.offers.c.id))]
 
     @app.post("/api/admin/offers", status_code=201)
     def admin_create_offer(body: OfferIn, _=Depends(admin_user), conn=Depends(conn_dep)):
         _check_site(conn, body.site_id)
         new_id = conn.execute(insert(db.offers).values(**body.model_dump())).inserted_primary_key[0]
-        return _offer_out(conn.execute(select(db.offers).where(db.offers.c.id == new_id)).first())
+        return _offer_out(conn.execute(_offers_select().where(db.offers.c.id == new_id)).first())
 
     @app.put("/api/admin/offers/{offer_id}")
     def admin_update_offer(offer_id: int, body: OfferIn, _=Depends(admin_user), conn=Depends(conn_dep)):
@@ -247,7 +257,7 @@ def create_app(engine=None) -> FastAPI:
         res = conn.execute(update(db.offers).where(db.offers.c.id == offer_id).values(**body.model_dump()))
         if res.rowcount == 0:
             raise HTTPException(404, "案件が見つかりません")
-        return _offer_out(conn.execute(select(db.offers).where(db.offers.c.id == offer_id)).first())
+        return _offer_out(conn.execute(_offers_select().where(db.offers.c.id == offer_id)).first())
 
     @app.delete("/api/admin/offers/{offer_id}")
     def admin_delete_offer(offer_id: int, _=Depends(admin_user), conn=Depends(conn_dep)):

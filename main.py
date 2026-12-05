@@ -44,6 +44,7 @@ MASK_JS_TEMPLATE = r"""
 (function() {
     const SELECTOR = %s;
     const WAIT_MS = %d;  // これ以上待ってもボタンが出なければ「見つからない」とする
+    const LOGGED_OUT_SEL = %s;  // 未ログインのときだけある目印。見つかったらすぐ「未ログイン」とする
     const STYLE_ID = '__cutout_style';
     window.__cutoutState = 'waiting';
 
@@ -110,6 +111,18 @@ MASK_JS_TEMPLATE = r"""
     if (found) { applyMask(found); return; }
 
     hideAll();
+    function loggedOut() {
+        let marker = null;
+        try { marker = LOGGED_OUT_SEL ? document.querySelector(LOGGED_OUT_SEL) : null; } catch (e) {}
+        if (marker) {
+            observer.disconnect();
+            window.__cutoutObserver = null;
+            clearTimeout(window.__cutoutTimer);
+            window.__cutoutState = 'notfound';
+            return true;
+        }
+        return false;
+    }
     const observer = new MutationObserver(() => {
         const t = document.querySelector(SELECTOR);
         if (t) {
@@ -117,6 +130,8 @@ MASK_JS_TEMPLATE = r"""
             window.__cutoutObserver = null;
             clearTimeout(window.__cutoutTimer);
             applyMask(t);
+        } else {
+            loggedOut();
         }
     });
     observer.observe(document.documentElement, {childList: true, subtree: true});
@@ -126,6 +141,7 @@ MASK_JS_TEMPLATE = r"""
         window.__cutoutObserver = null;
         window.__cutoutState = 'notfound';  // ページは隠したまま。アプリ側で案内を出す
     }, WAIT_MS);
+    loggedOut();
 })();
 """
 
@@ -274,6 +290,7 @@ class DetailWebView(QWidget):
         self.state = ""
         self.full_page = False  # ログイン用に全体表示中か
         self._login_tried = False
+        self.notfound_reason = ""
         self._login_info: dict | None = None
         self._login_phase = ""  # "" / "fill"（入力欄待ち） / "submitted"（送信後）
         self._login_waited = 0
@@ -293,6 +310,8 @@ class DetailWebView(QWidget):
 
     def load_offer(self, offer: Offer):
         self._login_tried = False
+        self._login_info = None
+        self.notfound_reason = ""
         self._load(offer)
 
     def _load(self, offer: Offer):
@@ -335,7 +354,8 @@ class DetailWebView(QWidget):
         if self.full_page or not self.current_selector:
             return
         if ok:
-            js = MASK_JS_TEMPLATE % (json.dumps(self.current_selector), self.wait_ms)
+            logged_out = self.current_offer.logged_out_selector if self.current_offer else ""
+            js = MASK_JS_TEMPLATE % (json.dumps(self.current_selector), self.wait_ms, json.dumps(logged_out))
             self.page.runJavaScript(js)
             self._poll.start()
         else:
@@ -357,10 +377,12 @@ class DetailWebView(QWidget):
     def _not_found(self):
         if not self._login_tried and self.login_provider and self.current_offer is not None:
             self._login_tried = True
+            self._login_info = None
             info = self.login_provider(self.current_offer)
-            if info:
+            if isinstance(info, dict):
                 self._start_login(info)
                 return
+            self.notfound_reason = info or ""  # 自動ログインできない理由（設定不足など）
             self._set_state("notfound")
             return
         self._set_state("login_failed" if self._login_tried and self._login_info else "notfound")
@@ -645,7 +667,7 @@ class OfferDetailPanel(QWidget):
         self._on_state("loading")
 
     _MESSAGES = {
-        "loading": ("color: #666;", "読み込み中です…", ""),
+        "loading": ("color: #666;", "獲得ボタンを探しています…（見つからないときは最大15秒で未ログインと判断します）", ""),
         "found": ("color: #666;",
                   "下のボタンを押すと、いつものブラウザ（Chrome や Edge など）で広告主のページが開きます。", ""),
         "notfound": ("color: #a04000; background: #fff4e5; padding: 6px; border-radius: 4px;",
@@ -665,6 +687,8 @@ class OfferDetailPanel(QWidget):
 
     def _on_state(self, state: str):
         style, text, button = self._MESSAGES.get(state, self._MESSAGES["loading"])
+        if state == "notfound" and self.web.notfound_reason:
+            text = "獲得ボタンが見つからないため、ポイントサイトに未ログインと判断しました。" + self.web.notfound_reason
         self.status_label.setStyleSheet(style)
         self.status_label.setText(text)
         self.status_button.setText(button)
@@ -755,14 +779,15 @@ class UserWindow(_SessionWindow):
         self.stack.setCurrentIndex(1)
         self.detail.show_offer(offer)
 
-    def _login_info(self, offer: Offer) -> dict | None:
-        """管理者が登録したポイントサイトのログイン情報をサーバーから受け取る（保存はしない）"""
-        if offer.site_id is None or offer.id is None:
-            return None
+    def _login_info(self, offer: Offer) -> dict | str:
+        """管理者が登録したポイントサイトのログイン情報をサーバーから受け取る（保存はしない）。
+        使えないときは理由の文字列を返す"""
+        if offer.id is None:
+            return ""
         try:
             return busy_call(None, self.client.offer_login, offer.id)
-        except ApiError:
-            return None
+        except ApiError as e:
+            return str(e)
 
 
 # ==========================================
@@ -874,11 +899,14 @@ class SiteDialog(QDialog):
         self.pass_sel_edit.setPlaceholderText(auto)
         self.submit_sel_edit = QLineEdit(site.submit_selector if site else "")
         self.submit_sel_edit.setPlaceholderText(auto)
+        self.logged_out_edit = QLineEdit(site.logged_out_selector if site else "")
+        self.logged_out_edit.setPlaceholderText("例: a[href*='login']（空欄なら獲得ボタンが15秒出ないときに判断）")
         form.addRow("サイト名 *:", self.name_edit)
         form.addRow("ログイン画面のURL *:", self.login_url_edit)
         form.addRow("ID欄のセレクタ:", self.user_sel_edit)
         form.addRow("パスワード欄のセレクタ:", self.pass_sel_edit)
         form.addRow("ログインボタンのセレクタ:", self.submit_sel_edit)
+        form.addRow("未ログインの目印のセレクタ:", self.logged_out_edit)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._check)
         buttons.rejected.connect(self.reject)
@@ -895,7 +923,8 @@ class SiteDialog(QDialog):
                     login_url=self.login_url_edit.text().strip(),
                     username_selector=self.user_sel_edit.text().strip(),
                     password_selector=self.pass_sel_edit.text().strip(),
-                    submit_selector=self.submit_sel_edit.text().strip())
+                    submit_selector=self.submit_sel_edit.text().strip(),
+                    logged_out_selector=self.logged_out_edit.text().strip())
 
 
 class CredentialDialog(QDialog):

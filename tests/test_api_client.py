@@ -92,7 +92,7 @@ def test_site_and_login_info(server_url):
 
     user = ApiClient(server_url)
     user.login("taro", "taropass1")
-    assert user.offer_login(offer.id) is None  # 未登録
+    assert "ログイン情報が登録されていない" in user.offer_login(offer.id)  # 未登録
     admin.set_credential(site.id, 0, "shared@p.jp", "pw")
     assert admin.list_credentials(site.id) == {0: "shared@p.jp"}
     assert admin.list_sites()[0].has_shared_login
@@ -100,7 +100,7 @@ def test_site_and_login_info(server_url):
     assert info["login_id"] == "shared@p.jp" and info["password"] == "pw"
     assert user.my_offers()[0].site_id == site.id
     admin.delete_credential(site.id, 0)
-    assert user.offer_login(offer.id) is None
+    assert isinstance(user.offer_login(offer.id), str)
     site.submit_selector = "#go"
     assert admin.update_site(site).submit_selector == "#go"
     assert admin.delete_site(site.id)

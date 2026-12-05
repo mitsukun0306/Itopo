@@ -47,6 +47,8 @@ sites = Table(
     Column("username_selector", Text, nullable=False, default=""),  # 空なら自動で探す
     Column("password_selector", Text, nullable=False, default=""),
     Column("submit_selector", Text, nullable=False, default=""),
+    # 未ログインのときだけページにある目印（例: ログインリンク）。空なら「獲得ボタンが出ない」で判断
+    Column("logged_out_selector", Text, nullable=False, default=""),
     # 全員共通のログイン情報（ユーザー別が無いときに使う）。暗号化して保存
     Column("shared_login_enc", Text, nullable=True),
     Column("shared_password_enc", Text, nullable=True),
@@ -115,3 +117,7 @@ def _migrate(engine):
     if "site_id" not in cols:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE offers ADD COLUMN site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL"))
+    cols = {c["name"] for c in inspect(engine).get_columns("sites")}
+    if "logged_out_selector" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE sites ADD COLUMN logged_out_selector TEXT NOT NULL DEFAULT ''"))

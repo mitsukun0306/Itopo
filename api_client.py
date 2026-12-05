@@ -21,6 +21,7 @@ class Offer:
     description: str = ""
     conditions: str = ""
     site_id: int | None = None  # どのポイントサイトの案件か（自動ログインに使う）
+    logged_out_selector: str = ""  # サイトの「未ログインの目印」（サーバーが付ける。保存はしない）
     id: int | None = None
 
     @classmethod
@@ -31,6 +32,7 @@ class Offer:
     def to_payload(self) -> dict:
         d = asdict(self)
         d.pop("id")
+        d.pop("logged_out_selector")
         return d
 
 
@@ -42,6 +44,7 @@ class Site:
     username_selector: str = ""  # 空なら自動で探す
     password_selector: str = ""
     submit_selector: str = ""
+    logged_out_selector: str = ""  # 未ログインのときだけある要素（空なら獲得ボタンが出ないことで判断）
     has_shared_login: bool = False
     id: int | None = None
 
@@ -151,13 +154,13 @@ class ApiClient:
         return self._request("PUT", f"/api/admin/users/{user_id}/offers", {"offer_ids": offer_ids})["offer_ids"]
 
     # ---------- ポイントサイト ----------
-    def offer_login(self, offer_id: int) -> dict | None:
-        """自動ログインに使う情報（ログインURL・入力欄・ID・パスワード）。登録が無ければ None"""
+    def offer_login(self, offer_id: int) -> dict | str:
+        """自動ログインに使う情報（ログインURL・入力欄・ID・パスワード）。使えないときは理由の文字列"""
         try:
             return self._request("GET", f"/api/my/offers/{offer_id}/login")
         except ApiError as e:
             if e.status == 404:
-                return None
+                return str(e)
             raise
 
     def list_sites(self) -> list[Site]:

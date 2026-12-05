@@ -239,7 +239,7 @@ def test_render_without_database_url_refuses_to_start(monkeypatch):
 
 # ---------- ポイントサイトのログイン情報 ----------
 SITE = {"name": "モッピー", "login_url": "https://ssl.example.jp/login", "username_selector": "#mail",
-        "password_selector": "#pass", "submit_selector": "#submit"}
+        "password_selector": "#pass", "submit_selector": "#submit", "logged_out_selector": ".login-link"}
 
 
 def make_site(client, admin):
@@ -267,6 +267,9 @@ def test_site_login_for_assigned_user(client, admin, engine):
     info = client.get(f"/api/my/offers/{o['id']}/login", headers=t).json()
     assert info["login_id"] == "taro@example.jp" and info["password"] == "taro-point-pw"
     assert info["login_url"] == SITE["login_url"] and info["password_selector"] == "#pass"
+    # 案件一覧には未ログインの目印が付く（サイト未設定の案件は空）
+    marks = {o["name"]: o["logged_out_selector"] for o in client.get("/api/my/offers", headers=t).json()}
+    assert marks == {"案件A": ".login-link", "別": ""}
 
     # サイト未設定の案件には無い
     assert client.get(f"/api/my/offers/{other['id']}/login", headers=t).status_code == 404
@@ -324,6 +327,11 @@ def test_migration_adds_site_id_to_old_offers_table(tmp_path):
     con.execute("CREATE TABLE offers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, reward TEXT NOT NULL,"
                 " description TEXT NOT NULL, conditions TEXT NOT NULL, url TEXT NOT NULL,"
                 " selector TEXT NOT NULL, created_at TIMESTAMP)")
+    con.execute("CREATE TABLE sites (id INTEGER PRIMARY KEY, name TEXT NOT NULL, login_url TEXT NOT NULL,"
+                " username_selector TEXT NOT NULL, password_selector TEXT NOT NULL, submit_selector TEXT NOT NULL,"
+                " shared_login_enc TEXT, shared_password_enc TEXT)")
+    con.execute("INSERT INTO sites (name, login_url, username_selector, password_selector, submit_selector)"
+                " VALUES ('旧サイト', 'https://a.jp/login', '', '', '')")
     con.execute("INSERT INTO offers (name, reward, description, conditions, url, selector)"
                 " VALUES ('旧', '', '', '', 'https://a.jp/', '#b')")
     con.commit()
@@ -331,3 +339,4 @@ def test_migration_adds_site_id_to_old_offers_table(tmp_path):
     e = db.make_engine(f"sqlite:///{path}")
     with e.connect() as conn:
         assert conn.execute(db.offers.select()).first().site_id is None
+        assert conn.execute(db.sites.select()).first().logged_out_selector == ""
