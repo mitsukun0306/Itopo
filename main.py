@@ -1395,7 +1395,42 @@ class AdminWindow(_SessionWindow):
 # ==========================================
 # 起動
 # ==========================================
+def self_test(url: str = "") -> int:
+    """配布用 exe が正しく作れたかの確認（GitHub のビルドで使う）。
+
+    WebView で JavaScript が動くこと、url があれば HTTPS で接続できることを確かめ、成功なら 0 を返す。
+    """
+    app = QApplication(sys.argv)
+    if url:
+        import httpx
+        try:
+            httpx.get(url, timeout=120).raise_for_status()
+        except httpx.HTTPError as e:
+            print("HTTPS接続に失敗:", e, file=sys.stderr)
+            return 2
+    view = QWebEngineView()
+    page = QWebEnginePage(QWebEngineProfile(view), view)  # 一時プロファイル（Cookie を残さない）
+    view.setPage(page)
+    result = {"code": 1}
+
+    def loaded(ok):
+        def js(v):
+            result["code"] = 0 if ok and v == 2 else 1
+            app.quit()
+        page.runJavaScript("1 + 1", 0, js)
+
+    view.loadFinished.connect(loaded)
+    view.setHtml("<p>self test</p>")
+    view.show()
+    QTimer.singleShot(60000, app.quit)
+    app.exec()
+    shiboken6.delete(view)
+    return result["code"]
+
+
 def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--self-test":
+        return self_test(sys.argv[2] if len(sys.argv) >= 3 else "")
     app = QApplication(sys.argv)
     settings = QSettings("Itopo", "Itopo")
     while True:

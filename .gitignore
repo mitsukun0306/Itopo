@@ -5,3 +5,6 @@ __pycache__/
 /offers.json
 *.db
 server/.secret_key
+build/
+dist/
+*.spec
