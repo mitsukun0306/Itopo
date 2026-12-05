@@ -53,6 +53,10 @@ sessions = Table(
 
 def database_url() -> str:
     url = os.environ.get("DATABASE_URL", "").strip()
+    if not url and os.environ.get("RENDER"):
+        # Render のディスクは再起動で消えるので、SQLite で動かすとアカウントや案件が消えてしまう
+        raise RuntimeError("DATABASE_URL が設定されていません。Render の Environment に"
+                           " データベースの Internal Database URL を設定してください。")
     if not url:
         return "sqlite:///" + str(Path(__file__).resolve().parent / "itopo-server.db")
     return normalize_url(url)

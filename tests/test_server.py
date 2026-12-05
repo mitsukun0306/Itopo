@@ -228,3 +228,10 @@ def test_database_url_conversion(monkeypatch):
     assert db.database_url() == "postgresql+psycopg://u:p@host/db"
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@host/db")
     assert db.database_url() == "postgresql+psycopg://u:p@host/db"
+
+
+def test_render_without_database_url_refuses_to_start(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("RENDER", "true")
+    with pytest.raises(RuntimeError):
+        db.database_url()
