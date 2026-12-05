@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト14: 確認コードが必要なサイトの案件</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<h1>テスト14: ログイン（確認コードつき）しているときだけボタンが出る案件</h1>
+<div class="noise">ここは隠れるはずの部分です</div>
+<div id="slot"><a href="/otp-login.html">ログイン</a></div>
+<script>
+if (document.cookie.split("; ").includes("loggedin4=1")) {
+  document.getElementById("slot").innerHTML =
+    "<a id=\"get-btn\" href=\"http://127.0.0.1:8765/partner.html\">ポイント獲得（外部へ）</a>";
+}
+</script>
+</body></html>

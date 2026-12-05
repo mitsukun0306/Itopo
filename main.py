@@ -91,6 +91,61 @@ CAPTCHA_CHECK_JS = r"""
 })()
 """
 
+# ログイン後の「確認コード（ワンタイムパスワード）」入力欄。メール等で届くコードはユーザーが入れる
+OTP_JS_COMMON = r"""
+    function otpVisible(el) { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
+    function otpInputs() {
+        const all = [...document.querySelectorAll('input')].filter(e =>
+            otpVisible(e) && !['password', 'email', 'hidden', 'checkbox', 'radio', 'submit', 'button']
+                .includes((e.type || '').toLowerCase()));
+        const named = all.filter(e => e.autocomplete === 'one-time-code'
+            || /otp|one.?time|2fa|two.?factor|totp|mfa|verif|auth.?code|security.?code|^code$|pin|確認コード|認証コード|ワンタイム/i
+                .test([e.name, e.id, e.placeholder, e.getAttribute('aria-label') || ''].join(' ')));
+        if (named.length) return named;
+        const singles = all.filter(e => e.maxLength === 1);   // 1文字ずつの入力欄が並ぶタイプ
+        return singles.length >= 4 ? singles : [];
+    }
+"""
+
+OTP_CHECK_JS = r"""
+(function() {
+""" + OTP_JS_COMMON + r"""
+    return otpInputs().length > 0;
+})()
+"""
+
+# 確認コードの入力欄（とその送信ボタンを含むまとまり）だけを表示する
+OTP_SHOW_JS = r"""
+(function() {
+""" + OTP_JS_COMMON + r"""
+    const inputs = otpInputs();
+    if (!inputs.length) return 'none';
+    let box = inputs[0].form;
+    if (!box) {
+        box = inputs[0];
+        for (let i = 0; i < 8 && box.parentElement; i++) {
+            box = box.parentElement;
+            if (inputs.every(e => box.contains(e)) && box.querySelector('button, input[type=submit], [role=button]')) break;
+        }
+    }
+    document.querySelectorAll('[data-otp-target]').forEach(e => e.removeAttribute('data-otp-target'));
+    box.setAttribute('data-otp-target', '1');
+    const old = document.getElementById('__cutout_style');
+    if (old) old.remove();
+    const style = document.createElement('style');
+    style.id = '__cutout_style';
+    style.innerHTML = `
+        body * { visibility: hidden !important; }
+        body { background: #f0f0f0 !important; }
+        [data-otp-target], [data-otp-target] * { visibility: visible !important; }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+    box.scrollIntoView({block: 'center', inline: 'center'});
+    inputs[0].focus();
+    return 'shown';
+})()
+"""
+
 # ==========================================
 # マスク用JavaScript (完全切り抜き＆クリック透過版)
 # ==========================================
@@ -486,7 +541,7 @@ class DetailWebView(QWidget):
     - それでも見つからなければ state_changed("notfound") を出す。show_full_page() で手動ログイン用に全体を見せられる
     獲得ボタン自体は押さない（押すのはユーザー）。
     """
-    state_changed = Signal(str)  # "loading" / "found" / "qr" / "captcha" / "notfound" / "logging_in" / "login_failed" / "fullpage"
+    state_changed = Signal(str)  # "loading" / "found" / "qr" / "captcha" / "notfound" / "logging_in" / "login_failed" / "fullpage" / "otp"
     POLL_MS = 300
     LOGIN_FIELD_WAIT_MS = 10000   # ログイン画面の入力欄が出るのを待つ時間
     LOGIN_SUBMIT_WAIT_MS = 15000  # 送信後の画面移動を待つ時間（移動しないサイト向け）
@@ -542,6 +597,10 @@ class DetailWebView(QWidget):
         self._captcha_timer = QTimer(self)
         self._captcha_timer.setInterval(1000)
         self._captcha_timer.timeout.connect(self._check_captcha)
+        self._otp_timer = QTimer(self)
+        self._otp_timer.setInterval(1000)
+        self._otp_timer.timeout.connect(self._check_otp)
+        self._otp_waited = 0
         self._skip_captcha = False
         self._opener_clicked = False
         self._captcha_waited = 0
@@ -562,7 +621,7 @@ class DetailWebView(QWidget):
 
     def _update_blind(self, state: str):
         """切り抜きが終わるまで（found）と、ボタンが出なかったときはページを目隠しする"""
-        if not self.blind_enabled or state in ("found", "fullpage", "qr", "captcha"):
+        if not self.blind_enabled or state in ("found", "fullpage", "qr", "captcha", "otp"):
             self.blind.hide()
             return
         self.blind_label.setText(self._BLIND_TEXT.get(state, "獲得ボタンを準備しています…"))
@@ -643,12 +702,14 @@ class DetailWebView(QWidget):
             self._login_waited = 0
             self._try_fill()
             return
-        if self._login_phase in ("submitted", "captcha"):
+        if self._login_phase in ("submitted", "captcha", "otp"):
             # 送信後（またはロボット確認の後にサイトが自分で送信した）の画面に移った
             self._captcha_timer.stop()
+            self._otp_timer.stop()
             self._login_phase = "submitted"
-            # 送信後の画面に移った。少し待ってから案件ページに戻る
-            self._login_timer.start(800)
+            # 確認コードの入力を求められていないか少し見てから、案件ページに戻る
+            self._login_timer.stop()
+            self._after_submit_check(0)
             return
         if self.full_page or not self.current_selector:
             return
@@ -767,8 +828,58 @@ class DetailWebView(QWidget):
             if still_there:
                 QTimer.singleShot(1000, self._check_login_form_gone)
             else:
-                self._finish_login()
+                self._after_submit_check(0)
         self.page.runJavaScript(js, 0, got)
+
+    # ---------- 確認コード（ワンタイムパスワード） ----------
+    OTP_WAIT_MS = 300000  # ユーザーがメール等の確認コードを入れるのを待つ時間
+
+    def _after_submit_check(self, tries: int):
+        """送信後の画面で確認コードの入力欄が出ていれば、そこだけ見せてユーザーに入れてもらう"""
+        if self._login_phase != "submitted" or not shiboken6.isValid(self.page):
+            return
+
+        def got(has_otp):
+            if self._login_phase != "submitted":
+                return
+            if has_otp:
+                self._start_otp()
+            elif tries < 6:
+                QTimer.singleShot(500, lambda: self._after_submit_check(tries + 1))
+            else:
+                self._finish_login()
+        self.page.runJavaScript(OTP_CHECK_JS, 0, got)
+
+    def _start_otp(self):
+        self._login_timer.stop()
+        self._login_phase = "otp"
+        self._otp_waited = 0
+        self.page.runJavaScript(OTP_SHOW_JS)
+        self._set_state("otp")
+        self._otp_timer.start()
+
+    def _check_otp(self):
+        if self._login_phase != "otp" or not shiboken6.isValid(self.page):
+            self._otp_timer.stop()
+            return
+        self._otp_waited += self._otp_timer.interval()
+        if self._otp_waited > self.OTP_WAIT_MS:
+            self._otp_timer.stop()
+            self._finish_login()
+            return
+
+        def got(has_otp):
+            if self._login_phase != "otp":
+                return
+            if has_otp:
+                self.page.runJavaScript(OTP_SHOW_JS)  # 画面が描き直されても入力欄だけを見せ続ける
+            else:
+                # 入力欄が消えた（コードを送信した）。次の画面を確かめてから案件ページに戻る
+                self._otp_timer.stop()
+                self._login_phase = "submitted"
+                self._set_state("logging_in")
+                QTimer.singleShot(1500, lambda: self._after_submit_check(0))
+        self.page.runJavaScript(OTP_CHECK_JS, 0, got)
 
     # ---------- ロボット確認 ----------
     CAPTCHA_WAIT_MS = 180000  # ユーザーがロボット確認をするのを待つ時間
@@ -805,6 +916,7 @@ class DetailWebView(QWidget):
         if not self._login_phase:
             return
         self._captcha_timer.stop()
+        self._otp_timer.stop()
         self._login_phase = ""
         self._login_timer.stop()
         self.page.extra_domains = set()
@@ -817,6 +929,7 @@ class DetailWebView(QWidget):
 
     def _cancel_login(self):
         self._captcha_timer.stop()
+        self._otp_timer.stop()
         self._login_phase = ""
         self._login_timer.stop()
         self.page.extra_domains = set()
@@ -1074,6 +1187,8 @@ class OfferDetailPanel(QWidget):
                "最初に戻る"),
         "logging_in": ("color: #1f4e79; background: #e8f1fb; padding: 6px; border-radius: 4px;",
                        "自動でログインしています…", ""),
+        "otp": ("color: #1f4e79; background: #e8f1fb; padding: 6px; border-radius: 4px;",
+                "メールなどに届いた確認コードを下の欄に入力して送信してください。送信すると自動で続きます。", ""),
         "login_failed": ("color: #a04000; background: #fff4e5; padding: 6px; border-radius: 4px;",
                          "自動ログインできませんでした（ID・パスワードの誤りや画像認証の可能性があります）。"
                          "手動でログインするか、管理者にログイン情報の確認を依頼してください。",

@@ -118,6 +118,13 @@ seed.set_credential(site3.id, taro.id, "taro@example.jp", "point-pass")
 test_offers.append(seed.create_offer(main.Offer(
     name="テスト11: ポップアップ型ログイン", url="http://site.localhost:8765/members3.html", selector="#get-btn",
     site_id=site3.id)))
+# テスト14: ログイン後に確認コード（メールで届くワンタイムパスワード）を求めるサイト
+site4 = seed.create_site(main.Site(name="確認コードつきサイト", login_url="http://site.localhost:8765/otp-login.html",
+                                   logged_out_selector="a[href*='login']"))
+seed.set_credential(site4.id, taro.id, "taro@example.jp", "point-pass")
+test_offers.append(seed.create_offer(main.Offer(
+    name="テスト14: 確認コードつきログイン", url="http://site.localhost:8765/members4.html", selector="#get-btn",
+    site_id=site4.id)))
 seed.set_assignments(taro.id, [o.id for o in test_offers])
 
 app = QApplication(sys.argv)
@@ -146,7 +153,7 @@ admin_client.login("admin", "adminpass1")
 admin_win = main.AdminWindow(admin_client)
 check("管理者画面: 案件・ユーザー・割り振り・ポイントサイトのタブがある",
       [admin_win.tabs.tabText(i) for i in range(admin_win.tabs.count())] == ["案件", "ユーザー", "割り振り", "ポイントサイト"])
-check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 11,
+check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 12,
       str(admin_win.offer_table.rowCount()))
 hdrs = [admin_win.user_table.horizontalHeaderItem(i).text() for i in range(admin_win.user_table.columnCount())]
 check("管理者画面: ユーザーごとの目隠しオン/オフが見える", "目隠し" in hdrs, str(hdrs))
@@ -567,6 +574,41 @@ def _():
     QTimer.singleShot(1500, cb)
 
 
+# --- テスト14: ログイン後に確認コードを求められたら、入力欄だけを表示してユーザーに入れてもらう ---
+OTP_STATE_JS = """JSON.stringify((function(){
+  function vis(sel){ var e = document.querySelector(sel); return e ? getComputedStyle(e).visibility : null; }
+  return {otp: vis('#otp'), submit: vis('#otp-submit'), email: vis('#email'), noise: vis('.noise')};
+})())"""
+
+@step
+def _():
+    states.clear()
+    opened.clear()
+    win.show_offer(offers[10])
+    def cb():
+        def got(r):
+            st = json.loads(r) if r else {}
+            check("テスト14: 確認コードを求められると入力待ちになる", dv.state == "otp", str(states))
+            check("テスト14: 確認コードの欄と送信ボタンだけが表示される",
+                  st.get("otp") == "visible" and st.get("submit") == "visible" and st.get("noise") == "hidden"
+                  and not dv.blind.isVisible(), str(st))
+            check("テスト14: 確認コードの案内が出る", "確認コード" in win.detail.status_label.text(),
+                  win.detail.status_label.text())
+            # ユーザーがメールのコードを入れて送信する
+            dv.page.runJavaScript("document.getElementById('otp').value='123456';"
+                                  "document.getElementById('otp-submit').click()")
+            wait_until(lambda: dv.state == "found",
+                       lambda: check("テスト14: コード送信後は案件ページのボタンが出る",
+                                     dv.state == "found" and not opened, str(states)))
+        dv.page.runJavaScript(OTP_STATE_JS, 0, got)
+    def wait_otp(waited=0):
+        if dv.state == "otp" or waited >= TIMEOUT_MS:
+            QTimer.singleShot(500, cb)
+        else:
+            QTimer.singleShot(POLL_MS, lambda: wait_otp(waited + POLL_MS))
+    wait_otp()
+
+
 def finish():
     print()
     for name, ok, detail in results:
@@ -581,7 +623,7 @@ def finish():
 
 def timeout():
     print("タイムアウトしました（ここまでの結果）")
-    check("時間内に全項目を確認できた", False, "120秒以内に終わらなかった")
+    check("時間内に全項目を確認できた", False, "時間内に終わらなかった")
     finish()
 
 
