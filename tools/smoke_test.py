@@ -86,6 +86,12 @@ for o in main.load_offers_json(PAGES / "offers.json"):
 hidden = seed.create_offer(main.Offer(name="割り振っていない案件", url="http://127.0.0.1:8765/other.html",
                                       selector="#get-btn"))
 taro = seed.create_user("taro", "taropass1", "太郎")
+# テスト6: ポイントサイトの自動ログイン（入力欄は自動で探させるのでセレクタは空）
+site = seed.create_site(main.Site(name="テスト用ポイントサイト", login_url="http://site.localhost:8765/login.html"))
+seed.set_credential(site.id, taro.id, "taro@example.jp", "point-pass")
+test_offers.append(seed.create_offer(main.Offer(
+    name="テスト6: ログインが必要な案件", url="http://site.localhost:8765/members.html",
+    selector="#get-btn", site_id=site.id)))
 seed.set_assignments(taro.id, [o.id for o in test_offers])
 
 app = QApplication(sys.argv)
@@ -112,9 +118,9 @@ client = dlg.client
 admin_client = ApiClient(API_URL)
 admin_client.login("admin", "adminpass1")
 admin_win = main.AdminWindow(admin_client)
-check("管理者画面: 案件・ユーザー・割り振りのタブがある",
-      [admin_win.tabs.tabText(i) for i in range(admin_win.tabs.count())] == ["案件", "ユーザー", "割り振り"])
-check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 6,
+check("管理者画面: 案件・ユーザー・割り振り・ポイントサイトのタブがある",
+      [admin_win.tabs.tabText(i) for i in range(admin_win.tabs.count())] == ["案件", "ユーザー", "割り振り", "ポイントサイト"])
+check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 7,
       str(admin_win.offer_table.rowCount()))
 admin_win.close()
 
@@ -298,6 +304,28 @@ def _():
     def cb():
         check("テスト5: 「案件ページに戻る」で再び切り抜きモードになる", dv.state == "notfound", dv.state)
     wait_until(lambda: dv.state == "notfound", cb)
+
+
+# --- テスト6: 未ログインなら登録済みの情報で自動ログインし、案件ページに戻って切り抜く ---
+states: list[str] = []
+dv.state_changed.connect(states.append)
+
+@step
+def _():
+    opened.clear()
+    states.clear()
+    win.show_offer(offers[5])
+    def cb():
+        check("テスト6: 未ログインならログイン画面で自動ログインする", "logging_in" in states, str(states))
+        check("テスト6: ログイン後に案件ページへ戻ってボタンが出る", dv.state == "found", str(states))
+    wait_until(lambda: dv.state in ("found", "login_failed", "notfound"), cb)
+
+@step
+def _():
+    def cb(s):
+        check("テスト6: 戻った案件ページが切り抜かれている", at("/members.html")(s), str(s))
+        check("テスト6: 獲得ボタンは自動で押されない", not opened, str(opened))
+    wait_state(at("/members.html"), cb)
 
 
 def finish():

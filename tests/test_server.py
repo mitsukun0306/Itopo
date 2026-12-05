@@ -235,3 +235,99 @@ def test_render_without_database_url_refuses_to_start(monkeypatch):
     monkeypatch.setenv("RENDER", "true")
     with pytest.raises(RuntimeError):
         db.database_url()
+
+
+# ---------- ポイントサイトのログイン情報 ----------
+SITE = {"name": "モッピー", "login_url": "https://ssl.example.jp/login", "username_selector": "#mail",
+        "password_selector": "#pass", "submit_selector": "#submit"}
+
+
+def make_site(client, admin):
+    r = client.post("/api/admin/sites", headers=admin, json=SITE)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_site_login_for_assigned_user(client, admin, engine):
+    site = make_site(client, admin)
+    o = make_offer(client, admin, site_id=site["id"])
+    other = make_offer(client, admin, name="別")
+    u = make_user(client, admin)
+    client.put(f"/api/admin/users/{u['id']}/offers", headers=admin, json={"offer_ids": [o["id"], other["id"]]})
+    t = login(client, "taro", "taropass1")
+
+    # まだログイン情報が無い
+    assert client.get(f"/api/my/offers/{o['id']}/login", headers=t).status_code == 404
+    # 全員共通 → 本人用 の順に優先
+    client.put(f"/api/admin/sites/{site['id']}/credentials/0", headers=admin,
+               json={"login_id": "shared@example.jp", "password": "sharedpw"})
+    assert client.get(f"/api/my/offers/{o['id']}/login", headers=t).json()["login_id"] == "shared@example.jp"
+    client.put(f"/api/admin/sites/{site['id']}/credentials/{u['id']}", headers=admin,
+               json={"login_id": "taro@example.jp", "password": "taro-point-pw"})
+    info = client.get(f"/api/my/offers/{o['id']}/login", headers=t).json()
+    assert info["login_id"] == "taro@example.jp" and info["password"] == "taro-point-pw"
+    assert info["login_url"] == SITE["login_url"] and info["password_selector"] == "#pass"
+
+    # サイト未設定の案件には無い
+    assert client.get(f"/api/my/offers/{other['id']}/login", headers=t).status_code == 404
+
+    # DB には暗号化されて保存される
+    with engine.connect() as conn:
+        dump = " ".join(str(v) for r in conn.execute(db.site_credentials.select()) for v in r)
+        dump += " ".join(str(v) for r in conn.execute(db.sites.select()) for v in r)
+    assert "taro-point-pw" not in dump and "sharedpw" not in dump and "taro@example.jp" not in dump
+
+    # 管理者の一覧にパスワードは出ない
+    creds = client.get(f"/api/admin/sites/{site['id']}/credentials", headers=admin).json()
+    assert creds == [{"user_id": 0, "login_id": "shared@example.jp"},
+                     {"user_id": u["id"], "login_id": "taro@example.jp"}]
+
+
+def test_site_login_not_for_unassigned_offer(client, admin):
+    site = make_site(client, admin)
+    o = make_offer(client, admin, site_id=site["id"])
+    make_user(client, admin)
+    client.put(f"/api/admin/sites/{site['id']}/credentials/0", headers=admin,
+               json={"login_id": "shared", "password": "pw"})
+    t = login(client, "taro", "taropass1")
+    assert client.get(f"/api/my/offers/{o['id']}/login", headers=t).status_code == 404
+
+
+@pytest.mark.parametrize("method, path, body", [
+    ("get", "/api/admin/sites", None),
+    ("post", "/api/admin/sites", SITE),
+    ("get", "/api/admin/sites/1/credentials", None),
+    ("put", "/api/admin/sites/1/credentials/2", {"login_id": "x", "password": "y"}),
+    ("delete", "/api/admin/sites/1", None),
+])
+def test_regular_user_cannot_manage_sites(client, admin, method, path, body):
+    make_site(client, admin)
+    make_user(client, admin)
+    t = login(client, "taro", "taropass1")
+    kwargs = {"json": body} if body is not None else {}
+    assert getattr(client, method)(path, headers=t, **kwargs).status_code == 403
+
+
+def test_delete_site_unlinks_offers(client, admin):
+    site = make_site(client, admin)
+    o = make_offer(client, admin, site_id=site["id"])
+    client.delete(f"/api/admin/sites/{site['id']}", headers=admin)
+    assert client.get("/api/admin/offers", headers=admin).json()[0]["site_id"] is None
+    assert client.post("/api/admin/offers", headers=admin, json={**OFFER, "site_id": site["id"]}).status_code == 400
+    assert o["site_id"] == site["id"]
+
+
+def test_migration_adds_site_id_to_old_offers_table(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE offers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, reward TEXT NOT NULL,"
+                " description TEXT NOT NULL, conditions TEXT NOT NULL, url TEXT NOT NULL,"
+                " selector TEXT NOT NULL, created_at TIMESTAMP)")
+    con.execute("INSERT INTO offers (name, reward, description, conditions, url, selector)"
+                " VALUES ('旧', '', '', '', 'https://a.jp/', '#b')")
+    con.commit()
+    con.close()
+    e = db.make_engine(f"sqlite:///{path}")
+    with e.connect() as conn:
+        assert conn.execute(db.offers.select()).first().site_id is None

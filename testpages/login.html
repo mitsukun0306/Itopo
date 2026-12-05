@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト6: ポイントサイトのログイン画面</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<h1>ポイントサイト（テスト）ログイン</h1>
+<p>ID: taro@example.jp / パスワード: point-pass でログインできます。</p>
+<form id="login-form">
+  <p><label>メールアドレス <input type="email" name="email"></label></p>
+  <p><label>パスワード <input type="password" name="password"></label></p>
+  <p><button type="submit">ログイン</button></p>
+  <p id="error" style="color:red"></p>
+</form>
+<script>
+document.getElementById("login-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (f.email.value === "taro@example.jp" && f.password.value === "point-pass") {
+    document.cookie = "loggedin=1; path=/";
+    location.href = "/landing.html";   // ログイン後はトップへ移動する想定
+  } else {
+    document.getElementById("error").textContent = "IDかパスワードが違います";
+  }
+});
+</script>
+</body></html>

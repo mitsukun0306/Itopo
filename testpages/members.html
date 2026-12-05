@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト6: ログインが必要な案件</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<h1>テスト6: ログインしているときだけ獲得ボタンが出る案件</h1>
+<div class="noise">ここは隠れるはずの部分です</div>
+<div id="slot"></div>
+<script>
+if (document.cookie.split("; ").includes("loggedin=1")) {
+  document.getElementById("slot").innerHTML =
+    "<a id=\"get-btn\" href=\"http://127.0.0.1:8765/partner.html\">ポイント獲得（外部へ）</a>";
+} else {
+  document.getElementById("slot").innerHTML = "<p>既に会員の方は<a href=\"/login.html\">こちらからログイン</a></p>";
+}
+</script>
+</body></html>

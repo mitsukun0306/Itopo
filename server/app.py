@@ -20,6 +20,7 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from . import db
+from .crypto import decrypt, encrypt
 from .security import MIN_PASSWORD_LENGTH, hash_password, new_token, token_digest, verify_password
 
 SESSION_HOURS = 24
@@ -41,6 +42,20 @@ class OfferIn(BaseModel):
     conditions: str = ""
     url: str = Field(min_length=1)
     selector: str = Field(min_length=1)
+    site_id: int | None = None
+
+
+class SiteIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    login_url: str = Field(min_length=1)
+    username_selector: str = ""
+    password_selector: str = ""
+    submit_selector: str = ""
+
+
+class CredentialIn(BaseModel):
+    login_id: str = Field(min_length=1)
+    password: str = Field(min_length=1)
 
 
 class UserCreate(BaseModel):
@@ -68,7 +83,14 @@ def _user_out(row) -> dict:
 
 def _offer_out(row) -> dict:
     return {"id": row.id, "name": row.name, "reward": row.reward, "description": row.description,
-            "conditions": row.conditions, "url": row.url, "selector": row.selector}
+            "conditions": row.conditions, "url": row.url, "selector": row.selector,
+            "site_id": row.site_id}
+
+
+def _site_out(row) -> dict:
+    return {"id": row.id, "name": row.name, "login_url": row.login_url,
+            "username_selector": row.username_selector, "password_selector": row.password_selector,
+            "submit_selector": row.submit_selector, "has_shared_login": row.shared_login_enc is not None}
 
 
 def _check_password(pw: str):
@@ -191,6 +213,23 @@ def create_app(engine=None) -> FastAPI:
             raise HTTPException(404, "案件が見つかりません")
         return _offer_out(row)
 
+    @app.get("/api/my/offers/{offer_id}/login")
+    def my_offer_login(offer_id: int, user=Depends(current_user), conn=Depends(conn_dep)):
+        """割り振られた案件のポイントサイトに自動ログインするための情報（本人の分か全員共通の分）"""
+        offer = conn.execute(_my_offers_query(user).where(db.offers.c.id == offer_id)).first()
+        if offer is None or offer.site_id is None:
+            raise HTTPException(404, "この案件にはポイントサイトのログイン設定がありません")
+        site = conn.execute(select(db.sites).where(db.sites.c.id == offer.site_id)).first()
+        cred = conn.execute(select(db.site_credentials).where(
+            db.site_credentials.c.site_id == site.id, db.site_credentials.c.user_id == user.id)).first()
+        if cred is not None:
+            login_enc, password_enc = cred.login_enc, cred.password_enc
+        elif site.shared_login_enc is not None:
+            login_enc, password_enc = site.shared_login_enc, site.shared_password_enc
+        else:
+            raise HTTPException(404, "ポイントサイトのログイン情報が登録されていません。管理者に連絡してください")
+        return {**_site_out(site), "login_id": decrypt(login_enc), "password": decrypt(password_enc)}
+
     # ---------- 管理者: 案件 ----------
     @app.get("/api/admin/offers")
     def admin_list_offers(_=Depends(admin_user), conn=Depends(conn_dep)):
@@ -198,11 +237,13 @@ def create_app(engine=None) -> FastAPI:
 
     @app.post("/api/admin/offers", status_code=201)
     def admin_create_offer(body: OfferIn, _=Depends(admin_user), conn=Depends(conn_dep)):
+        _check_site(conn, body.site_id)
         new_id = conn.execute(insert(db.offers).values(**body.model_dump())).inserted_primary_key[0]
         return _offer_out(conn.execute(select(db.offers).where(db.offers.c.id == new_id)).first())
 
     @app.put("/api/admin/offers/{offer_id}")
     def admin_update_offer(offer_id: int, body: OfferIn, _=Depends(admin_user), conn=Depends(conn_dep)):
+        _check_site(conn, body.site_id)
         res = conn.execute(update(db.offers).where(db.offers.c.id == offer_id).values(**body.model_dump()))
         if res.rowcount == 0:
             raise HTTPException(404, "案件が見つかりません")
@@ -213,6 +254,80 @@ def create_app(engine=None) -> FastAPI:
         conn.execute(delete(db.assignments).where(db.assignments.c.offer_id == offer_id))
         if conn.execute(delete(db.offers).where(db.offers.c.id == offer_id)).rowcount == 0:
             raise HTTPException(404, "案件が見つかりません")
+        return {"ok": True}
+
+    # ---------- 管理者: ポイントサイトとログイン情報 ----------
+    def _check_site(conn, site_id):
+        if site_id is not None and conn.execute(
+                select(db.sites.c.id).where(db.sites.c.id == site_id)).first() is None:
+            raise HTTPException(400, "存在しないポイントサイトです")
+
+    def _get_site(conn, site_id):
+        row = conn.execute(select(db.sites).where(db.sites.c.id == site_id)).first()
+        if row is None:
+            raise HTTPException(404, "ポイントサイトが見つかりません")
+        return row
+
+    @app.get("/api/admin/sites")
+    def admin_list_sites(_=Depends(admin_user), conn=Depends(conn_dep)):
+        return [_site_out(r) for r in conn.execute(select(db.sites).order_by(db.sites.c.id))]
+
+    @app.post("/api/admin/sites", status_code=201)
+    def admin_create_site(body: SiteIn, _=Depends(admin_user), conn=Depends(conn_dep)):
+        new_id = conn.execute(insert(db.sites).values(**body.model_dump())).inserted_primary_key[0]
+        return _site_out(_get_site(conn, new_id))
+
+    @app.put("/api/admin/sites/{site_id}")
+    def admin_update_site(site_id: int, body: SiteIn, _=Depends(admin_user), conn=Depends(conn_dep)):
+        _get_site(conn, site_id)
+        conn.execute(update(db.sites).where(db.sites.c.id == site_id).values(**body.model_dump()))
+        return _site_out(_get_site(conn, site_id))
+
+    @app.delete("/api/admin/sites/{site_id}")
+    def admin_delete_site(site_id: int, _=Depends(admin_user), conn=Depends(conn_dep)):
+        _get_site(conn, site_id)
+        conn.execute(update(db.offers).where(db.offers.c.site_id == site_id).values(site_id=None))
+        conn.execute(delete(db.site_credentials).where(db.site_credentials.c.site_id == site_id))
+        conn.execute(delete(db.sites).where(db.sites.c.id == site_id))
+        return {"ok": True}
+
+    @app.get("/api/admin/sites/{site_id}/credentials")
+    def admin_list_credentials(site_id: int, _=Depends(admin_user), conn=Depends(conn_dep)):
+        """登録済みのログインID（パスワードは返さない）。user_id 0 は全員共通"""
+        site = _get_site(conn, site_id)
+        out = []
+        if site.shared_login_enc is not None:
+            out.append({"user_id": 0, "login_id": decrypt(site.shared_login_enc)})
+        for r in conn.execute(select(db.site_credentials).where(db.site_credentials.c.site_id == site_id)
+                              .order_by(db.site_credentials.c.user_id)):
+            out.append({"user_id": r.user_id, "login_id": decrypt(r.login_enc)})
+        return out
+
+    @app.put("/api/admin/sites/{site_id}/credentials/{user_id}")
+    def admin_set_credential(site_id: int, user_id: int, body: CredentialIn,
+                             _=Depends(admin_user), conn=Depends(conn_dep)):
+        _get_site(conn, site_id)
+        login_enc, password_enc = encrypt(body.login_id), encrypt(body.password)
+        if user_id == 0:
+            conn.execute(update(db.sites).where(db.sites.c.id == site_id).values(
+                shared_login_enc=login_enc, shared_password_enc=password_enc))
+        else:
+            _require_user(conn, user_id)
+            conn.execute(delete(db.site_credentials).where(
+                db.site_credentials.c.site_id == site_id, db.site_credentials.c.user_id == user_id))
+            conn.execute(insert(db.site_credentials).values(
+                site_id=site_id, user_id=user_id, login_enc=login_enc, password_enc=password_enc))
+        return {"ok": True}
+
+    @app.delete("/api/admin/sites/{site_id}/credentials/{user_id}")
+    def admin_delete_credential(site_id: int, user_id: int, _=Depends(admin_user), conn=Depends(conn_dep)):
+        _get_site(conn, site_id)
+        if user_id == 0:
+            conn.execute(update(db.sites).where(db.sites.c.id == site_id).values(
+                shared_login_enc=None, shared_password_enc=None))
+        else:
+            conn.execute(delete(db.site_credentials).where(
+                db.site_credentials.c.site_id == site_id, db.site_credentials.c.user_id == user_id))
         return {"ok": True}
 
     # ---------- 管理者: ユーザー ----------

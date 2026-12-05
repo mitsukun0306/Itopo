@@ -15,6 +15,9 @@ services:
           name: itopo-db
           property: connectionString
       # 最初の管理者（ユーザーがまだ1人もいないときだけ作られる）。Render の画面で入力する
+      # ポイントサイトのログイン情報を暗号化する鍵。消すと登録済みのログイン情報が読めなくなる
+      - key: ITOPO_SECRET_KEY
+        generateValue: true
       - key: ADMIN_USERNAME
         sync: false
       - key: ADMIN_PASSWORD

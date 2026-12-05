@@ -25,7 +25,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage
 import shiboken6
 
-from api_client import ApiClient, ApiError, Offer, User
+from api_client import ApiClient, ApiError, Offer, Site, User
 
 # 配布するときにサーバーのURLをここに書いておくと、ログイン画面に最初から入ります
 DEFAULT_SERVER_URL = "https://itopo-server.onrender.com"
@@ -149,6 +149,41 @@ UNMASK_JS = """
 })();
 """
 
+# ポイントサイトのログイン画面で ID とパスワードを入れて送信する（獲得ボタンは押さない）
+LOGIN_FILL_JS_TEMPLATE = r"""
+(function() {
+    const USER_SEL = %s, PASS_SEL = %s, SUBMIT_SEL = %s, LOGIN_ID = %s, PASSWORD = %s;
+    function visible(el) { return el && (el.offsetParent !== null || el.getClientRects().length > 0); }
+    function find(sel, fallbacks) {
+        if (sel) return document.querySelector(sel);
+        for (const f of fallbacks) {
+            for (const el of document.querySelectorAll(f)) { if (visible(el)) return el; }
+        }
+        return null;
+    }
+    const pass = find(PASS_SEL, ['input[type=password]']);
+    const user = find(USER_SEL, [
+        'input[type=email]', 'input[autocomplete=username]', 'input[name*=mail i]', 'input[id*=mail i]',
+        'input[name*=login i]', 'input[name*=user i]', 'input[type=text]', 'input:not([type])']);
+    if (!pass || !user) return 'nofield';
+    // React などでも値が反映されるよう、ネイティブの setter で入れてイベントを出す
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    for (const [el, v] of [[user, LOGIN_ID], [pass, PASSWORD]]) {
+        el.focus();
+        setter.call(el, v);
+        el.dispatchEvent(new Event('input', {bubbles: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+    const form = pass.form;
+    let btn = SUBMIT_SEL ? document.querySelector(SUBMIT_SEL) : null;
+    if (!btn && form) btn = form.querySelector('button[type=submit], input[type=submit], button:not([type])');
+    if (btn) btn.click();
+    else if (form) { form.requestSubmit ? form.requestSubmit() : form.submit(); }
+    else return 'nosubmit';
+    return 'submitted';
+})()
+"""
+
 # ==========================================
 # ドメイン判定
 # ==========================================
@@ -176,12 +211,14 @@ class ExternalBrowserPage(QWebEnginePage):
     def __init__(self, profile, parent=None):
         super().__init__(profile, parent)
         self.initial_domain = ""  # 案件URLの登録ドメイン（load_offer でセット）
+        self.extra_domains: set[str] = set()  # 自動ログイン中だけ許すログイン画面のドメイン
 
     def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame):
         # iframe（広告など）の読み込みは対象外。http(s) 以外（about:blank 等）もそのまま通す
         if is_main_frame and self.initial_domain and url.scheme() in ("http", "https"):
             # 案件のサイトと異なるサイトへ遷移しようとした場合（提携先への移動など）
-            if registrable_domain(url.host()) != self.initial_domain:
+            domain = registrable_domain(url.host())
+            if domain != self.initial_domain and domain not in self.extra_domains:
                 # WebView内での遷移をキャンセルし、OSの標準ブラウザで開く
                 QDesktopServices.openUrl(url)
                 return False  # 遷移を拒否
@@ -209,11 +246,15 @@ class _PopupPage(QWebEnginePage):
 class DetailWebView(QWidget):
     """案件ページを読み込み、獲得ボタンだけを切り抜いて見せる WebView。
 
-    ボタンが一定時間見つからないとき（ポイントサイトに未ログインなど）は、ページを隠したまま
-    state_changed("notfound") を出す。show_full_page() でログイン用にページ全体を見せられる。
+    ボタンが一定時間見つからないとき（ポイントサイトに未ログインなど）は、ページを隠したまま、
+    - login_provider が登録情報を返せば、ログイン画面へ移動して自動でログインし、案件ページに戻る
+    - それでも見つからなければ state_changed("notfound") を出す。show_full_page() で手動ログイン用に全体を見せられる
+    獲得ボタン自体は押さない（押すのはユーザー）。
     """
-    state_changed = Signal(str)  # "loading" / "found" / "notfound" / "fullpage"
+    state_changed = Signal(str)  # "loading" / "found" / "notfound" / "logging_in" / "login_failed" / "fullpage"
     POLL_MS = 300
+    LOGIN_FIELD_WAIT_MS = 10000   # ログイン画面の入力欄が出るのを待つ時間
+    LOGIN_SUBMIT_WAIT_MS = 15000  # 送信後の画面移動を待つ時間（移動しないサイト向け）
 
     def __init__(self, profile, parent=None):
         super().__init__(parent)
@@ -227,14 +268,22 @@ class DetailWebView(QWidget):
         layout.addWidget(self.view)
 
         self.wait_ms = 15000  # ボタンが後から出るのを待つ時間
+        self.login_provider = None  # offer -> 自動ログイン情報 dict か None
         self.current_offer: Offer | None = None
         self.current_selector = ""
         self.state = ""
         self.full_page = False  # ログイン用に全体表示中か
+        self._login_tried = False
+        self._login_info: dict | None = None
+        self._login_phase = ""  # "" / "fill"（入力欄待ち） / "submitted"（送信後）
+        self._login_waited = 0
         self._poll = QTimer(self)
         self._poll.setInterval(self.POLL_MS)
         self._poll.timeout.connect(self._check_state)
-        self.view.loadStarted.connect(lambda: self._set_state("fullpage" if self.full_page else "loading"))
+        self._login_timer = QTimer(self)
+        self._login_timer.setSingleShot(True)
+        self._login_timer.timeout.connect(self._finish_login)
+        self.view.loadStarted.connect(self._on_load_started)
         self.view.loadFinished.connect(self._on_load_finished)
 
     def _set_state(self, state: str):
@@ -243,9 +292,14 @@ class DetailWebView(QWidget):
             self.state_changed.emit(state)
 
     def load_offer(self, offer: Offer):
+        self._login_tried = False
+        self._load(offer)
+
+    def _load(self, offer: Offer):
         self.current_offer = offer
         self.current_selector = offer.selector
         self.full_page = False
+        self._cancel_login()
         # 前の案件のURLが残っていても影響しないよう、新しい案件URLから直接決める
         self.page.initial_domain = registrable_domain(QUrl(offer.url).host())
         self._set_state("loading")
@@ -253,6 +307,7 @@ class DetailWebView(QWidget):
 
     def show_full_page(self):
         """ポイントサイトにログインするため、切り抜きをやめてページ全体を見せる"""
+        self._cancel_login()
         self.full_page = True
         self._poll.stop()
         self.page.runJavaScript(UNMASK_JS)
@@ -260,9 +315,23 @@ class DetailWebView(QWidget):
 
     def reload_offer(self):
         if self.current_offer is not None:
-            self.load_offer(self.current_offer)
+            self._load(self.current_offer)  # 自動ログインは繰り返さない
+
+    def _on_load_started(self):
+        if self._login_phase:
+            self._set_state("logging_in")
+        else:
+            self._set_state("fullpage" if self.full_page else "loading")
 
     def _on_load_finished(self, ok):
+        if self._login_phase == "fill":
+            self._login_waited = 0
+            self._try_fill()
+            return
+        if self._login_phase == "submitted":
+            # 送信後の画面に移った。少し待ってから案件ページに戻る
+            self._login_timer.start(800)
+            return
         if self.full_page or not self.current_selector:
             return
         if ok:
@@ -270,16 +339,78 @@ class DetailWebView(QWidget):
             self.page.runJavaScript(js)
             self._poll.start()
         else:
-            self._set_state("notfound")
+            self._not_found()
 
     def _check_state(self):
         def got(state):
-            if self.full_page:
+            if self.full_page or self._login_phase:
                 return
-            if state in ("found", "notfound"):
-                self._set_state(state)
+            if state == "found":
                 self._poll.stop()
+                self._set_state("found")
+            elif state == "notfound":
+                self._poll.stop()
+                self._not_found()
         self.page.runJavaScript("window.__cutoutState || ''", 0, got)
+
+    # ---------- 自動ログイン ----------
+    def _not_found(self):
+        if not self._login_tried and self.login_provider and self.current_offer is not None:
+            self._login_tried = True
+            info = self.login_provider(self.current_offer)
+            if info:
+                self._start_login(info)
+                return
+            self._set_state("notfound")
+            return
+        self._set_state("login_failed" if self._login_tried and self._login_info else "notfound")
+
+    def _start_login(self, info: dict):
+        self._login_info = info
+        self._login_phase = "fill"
+        login_url = QUrl(info["login_url"])
+        self.page.extra_domains = {registrable_domain(login_url.host())}
+        self._set_state("logging_in")
+        self.view.load(login_url)
+
+    def _try_fill(self):
+        if self._login_phase != "fill":
+            return
+        i = self._login_info
+        js = LOGIN_FILL_JS_TEMPLATE % tuple(json.dumps(v) for v in (
+            i.get("username_selector", ""), i.get("password_selector", ""), i.get("submit_selector", ""),
+            i["login_id"], i["password"]))
+
+        def done(result):
+            if self._login_phase != "fill":
+                return
+            if result == "submitted":
+                self._login_phase = "submitted"
+                self._login_timer.start(self.LOGIN_SUBMIT_WAIT_MS)
+            elif self._login_waited < self.LOGIN_FIELD_WAIT_MS:
+                self._login_waited += 500
+                QTimer.singleShot(500, self._try_fill)
+            else:
+                self._finish_login()  # 入力欄が見つからない
+        self.page.runJavaScript(js, 0, done)
+
+    def _finish_login(self):
+        if not self._login_phase:
+            return
+        self._login_phase = ""
+        self._login_timer.stop()
+        self.page.extra_domains = set()
+        if self.current_offer is not None:
+            offer = self.current_offer
+            self.current_selector = offer.selector
+            self.page.initial_domain = registrable_domain(QUrl(offer.url).host())
+            self._set_state("loading")
+            self.view.load(QUrl(offer.url))
+
+    def _cancel_login(self):
+        self._login_phase = ""
+        self._login_timer.stop()
+        self.page.extra_domains = set()
 
 
 # ==========================================
@@ -521,6 +652,12 @@ class OfferDetailPanel(QWidget):
                      "獲得ボタンが見つかりませんでした。ポイントサイトにログインしていない可能性があります"
                      "（ログインしていても出ない場合は、案件の設定を管理者に確認してください）。",
                      "ポイントサイトにログインする"),
+        "logging_in": ("color: #1f4e79; background: #e8f1fb; padding: 6px; border-radius: 4px;",
+                       "ポイントサイトに自動でログインしています…", ""),
+        "login_failed": ("color: #a04000; background: #fff4e5; padding: 6px; border-radius: 4px;",
+                         "自動ログインできませんでした（ID・パスワードの誤りや画像認証の可能性があります）。"
+                         "手動でログインするか、管理者にログイン情報の確認を依頼してください。",
+                         "ポイントサイトにログインする"),
         "fullpage": ("color: #1f4e79; background: #e8f1fb; padding: 6px; border-radius: 4px;",
                      "ページ全体を表示しています。ポイントサイトにログインしたら「案件ページに戻る」を押してください。",
                      "案件ページに戻る"),
@@ -583,6 +720,7 @@ class UserWindow(_SessionWindow):
         self.empty_label.setStyleSheet("color: #888; font-size: 16px;")
         self.stack.addWidget(self.empty_label)
         self.detail = OfferDetailPanel(profile_for(client))
+        self.detail.web.login_provider = self._login_info
         self.stack.addWidget(self.detail)
 
         splitter.addWidget(sidebar)
@@ -617,12 +755,21 @@ class UserWindow(_SessionWindow):
         self.stack.setCurrentIndex(1)
         self.detail.show_offer(offer)
 
+    def _login_info(self, offer: Offer) -> dict | None:
+        """管理者が登録したポイントサイトのログイン情報をサーバーから受け取る（保存はしない）"""
+        if offer.site_id is None or offer.id is None:
+            return None
+        try:
+            return busy_call(None, self.client.offer_login, offer.id)
+        except ApiError:
+            return None
+
 
 # ==========================================
 # 管理者画面
 # ==========================================
 class OfferDialog(QDialog):
-    def __init__(self, offer: Offer | None = None, parent=None):
+    def __init__(self, offer: Offer | None = None, parent=None, sites: list[Site] | None = None):
         super().__init__(parent)
         self.setWindowTitle("案件の編集" if offer else "案件の追加")
         self.resize(560, 480)
@@ -642,6 +789,13 @@ class OfferDialog(QDialog):
         form.addRow("獲得条件:", self.conditions_edit)
         form.addRow("案件ページURL *:", self.url_edit)
         form.addRow("ボタンのセレクタ (CSS) *:", self.selector_edit)
+        self.site_combo = QComboBox()
+        self.site_combo.addItem("（なし）", None)
+        for site in sites or []:
+            self.site_combo.addItem(site.name, site.id)
+            if offer and offer.site_id == site.id:
+                self.site_combo.setCurrentIndex(self.site_combo.count() - 1)
+        form.addRow("ポイントサイト（自動ログイン）:", self.site_combo)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._check)
         buttons.rejected.connect(self.reject)
@@ -663,6 +817,7 @@ class OfferDialog(QDialog):
             conditions=self.conditions_edit.toPlainText().strip(),
             url=self.url_edit.text().strip(),
             selector=self.selector_edit.text().strip(),
+            site_id=self.site_combo.currentData(),
         )
 
 
@@ -697,6 +852,132 @@ class UserDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+
+class SiteDialog(QDialog):
+    """ポイントサイトのログイン画面の設定"""
+
+    def __init__(self, site: Site | None = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("ポイントサイトの編集" if site else "ポイントサイトの追加")
+        self.setMinimumWidth(560)
+        self._id = site.id if site else None
+        form = QFormLayout(self)
+        self.name_edit = QLineEdit(site.name if site else "")
+        self.name_edit.setPlaceholderText("例: モッピー")
+        self.login_url_edit = QLineEdit(site.login_url if site else "")
+        self.login_url_edit.setPlaceholderText("ログイン画面のURL")
+        auto = "空欄なら自動で探します"
+        self.user_sel_edit = QLineEdit(site.username_selector if site else "")
+        self.user_sel_edit.setPlaceholderText(auto)
+        self.pass_sel_edit = QLineEdit(site.password_selector if site else "")
+        self.pass_sel_edit.setPlaceholderText(auto)
+        self.submit_sel_edit = QLineEdit(site.submit_selector if site else "")
+        self.submit_sel_edit.setPlaceholderText(auto)
+        form.addRow("サイト名 *:", self.name_edit)
+        form.addRow("ログイン画面のURL *:", self.login_url_edit)
+        form.addRow("ID欄のセレクタ:", self.user_sel_edit)
+        form.addRow("パスワード欄のセレクタ:", self.pass_sel_edit)
+        form.addRow("ログインボタンのセレクタ:", self.submit_sel_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._check)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _check(self):
+        if not (self.name_edit.text().strip() and self.login_url_edit.text().strip()):
+            QMessageBox.warning(self, "入力不足", "* の項目は必ず入力してください。")
+            return
+        self.accept()
+
+    def get_data(self) -> Site:
+        return Site(id=self._id, name=self.name_edit.text().strip(),
+                    login_url=self.login_url_edit.text().strip(),
+                    username_selector=self.user_sel_edit.text().strip(),
+                    password_selector=self.pass_sel_edit.text().strip(),
+                    submit_selector=self.submit_sel_edit.text().strip())
+
+
+class CredentialDialog(QDialog):
+    """ポイントサイトのログインID・パスワードを入れる"""
+
+    def __init__(self, title: str, login_id: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(420)
+        form = QFormLayout(self)
+        self.login_edit = QLineEdit(login_id)
+        self.password_edit = QLineEdit()
+        self.password_edit.setEchoMode(QLineEdit.Password)
+        form.addRow("ログインID（メールアドレスなど）:", self.login_edit)
+        form.addRow("パスワード:", self.password_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._check)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _check(self):
+        if not (self.login_edit.text().strip() and self.password_edit.text()):
+            QMessageBox.warning(self, "入力不足", "ログインIDとパスワードを入力してください。")
+            return
+        self.accept()
+
+
+class CredentialsDialog(QDialog):
+    """1つのポイントサイトについて、ユーザーごと（または全員共通）のログイン情報を管理する"""
+
+    def __init__(self, window: "AdminWindow", site: Site):
+        super().__init__(window)
+        self.window_ = window
+        self.site = site
+        self.setWindowTitle(f"ログイン情報: {site.name}")
+        self.resize(560, 420)
+        lay = QVBoxLayout(self)
+        note = QLabel("ユーザー別の登録が無い人は「全員共通」を使います。パスワードはサーバーで暗号化して保存され、"
+                      "この画面には表示されません。")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        lay.addLayout(window._buttons(("登録・変更", self.set_selected), ("削除", self.delete_selected)))
+        self.table = _table(["対象", "ログインID"])
+        self.table.doubleClicked.connect(self.set_selected)
+        lay.addWidget(self.table)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.rejected.connect(self.reject)
+        lay.addWidget(close)
+        self.rows: list[tuple[int, str]] = [(0, "全員共通")] + [
+            (u.id, f"{u.display_name}（{u.username}）") for u in window.users if not u.is_admin]
+        self.reload()
+
+    def reload(self):
+        creds = self.window_.api(self.window_.client.list_credentials, self.site.id)
+        if creds is None:
+            return
+        self.creds = creds
+        self.table.setRowCount(len(self.rows))
+        for r, (uid, label) in enumerate(self.rows):
+            self.table.setItem(r, 0, QTableWidgetItem(label))
+            self.table.setItem(r, 1, QTableWidgetItem(creds.get(uid, "（未登録）")))
+
+    def _row(self):
+        r = self.table.currentRow()
+        return self.rows[r] if 0 <= r < len(self.rows) else None
+
+    def set_selected(self, *_):
+        row = self._row()
+        if row is None:
+            return
+        dlg = CredentialDialog(f"{self.site.name}: {row[1]}", self.creds.get(row[0], ""), self)
+        if dlg.exec() == QDialog.Accepted and self.window_.api(
+                self.window_.client.set_credential, self.site.id, row[0],
+                dlg.login_edit.text().strip(), dlg.password_edit.text()):
+            self.reload()
+
+    def delete_selected(self):
+        row = self._row()
+        if row is None or row[0] not in self.creds:
+            return
+        if self.window_.api(self.window_.client.delete_credential, self.site.id, row[0]):
+            self.reload()
 
 
 class PreviewDialog(QDialog):
@@ -736,6 +1017,7 @@ class AdminWindow(_SessionWindow):
         super().__init__(client, "管理者画面")
         self.offers: list[Offer] = []
         self.users: list[User] = []
+        self.sites: list[Site] = []
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -746,6 +1028,7 @@ class AdminWindow(_SessionWindow):
         self.tabs.addTab(self._build_offers_tab(), "案件")
         self.tabs.addTab(self._build_users_tab(), "ユーザー")
         self.tabs.addTab(self._build_assign_tab(), "割り振り")
+        self.tabs.addTab(self._build_sites_tab(), "ポイントサイト")
         root.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
         self.reload()
@@ -799,13 +1082,35 @@ class AdminWindow(_SessionWindow):
         lay.addLayout(right, 2)
         return w
 
+    def _build_sites_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        note = QLabel("ポイントサイトのログイン画面と、ユーザーごとのログイン情報を登録します。"
+                      "案件の編集画面でポイントサイトを選ぶと、ユーザーが未ログインのときに自動でログインします。")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        lay.addLayout(self._buttons(
+            ("＋ ポイントサイトを追加", self.add_site), ("編集", self.edit_site), ("削除", self.delete_site),
+            ("ログイン情報", self.edit_credentials)))
+        self.site_table = _table(["ID", "サイト名", "ログイン画面のURL", "全員共通のログイン"])
+        self.site_table.doubleClicked.connect(self.edit_site)
+        lay.addWidget(self.site_table)
+        return w
+
     # ---------- 一覧の更新 ----------
     def reload(self):
         offers = self.api(self.client.list_offers)
         users = self.api(self.client.list_users)
-        if offers is None or users is None:
+        sites = self.api(self.client.list_sites)
+        if offers is None or users is None or sites is None:
             return
-        self.offers, self.users = offers, users
+        self.offers, self.users, self.sites = offers, users, sites
+
+        self.site_table.setRowCount(len(sites))
+        for r, site in enumerate(sites):
+            for c, v in enumerate([str(site.id), site.name, site.login_url,
+                                   "登録済み" if site.has_shared_login else ""]):
+                self.site_table.setItem(r, c, QTableWidgetItem(v))
 
         self.offer_table.setRowCount(len(offers))
         for r, o in enumerate(offers):
@@ -843,7 +1148,7 @@ class AdminWindow(_SessionWindow):
 
     # ---------- 案件 ----------
     def add_offer(self):
-        dlg = OfferDialog(parent=self)
+        dlg = OfferDialog(parent=self, sites=self.sites)
         if dlg.exec() == QDialog.Accepted and self.api(self.client.create_offer, dlg.get_data()):
             self.reload()
 
@@ -851,7 +1156,7 @@ class AdminWindow(_SessionWindow):
         offer = self._selected(self.offer_table, self.offers)
         if offer is None:
             return
-        dlg = OfferDialog(offer, self)
+        dlg = OfferDialog(offer, self, self.sites)
         if dlg.exec() == QDialog.Accepted and self.api(self.client.update_offer, dlg.get_data()):
             self.reload()
 
@@ -886,6 +1191,36 @@ class AdminWindow(_SessionWindow):
             added += 1
         QMessageBox.information(self, "取り込み", f"{added} 件の案件を追加しました。")
         self.reload()
+
+    # ---------- ポイントサイト ----------
+    def add_site(self):
+        dlg = SiteDialog(parent=self)
+        if dlg.exec() == QDialog.Accepted and self.api(self.client.create_site, dlg.get_data()):
+            self.reload()
+
+    def edit_site(self, *_):
+        site = self._selected(self.site_table, self.sites)
+        if site is None:
+            return
+        dlg = SiteDialog(site, self)
+        if dlg.exec() == QDialog.Accepted and self.api(self.client.update_site, dlg.get_data()):
+            self.reload()
+
+    def delete_site(self):
+        site = self._selected(self.site_table, self.sites)
+        if site is None:
+            return
+        if QMessageBox.question(self, "削除の確認",
+                                f"「{site.name}」と登録済みのログイン情報を削除しますか？") != QMessageBox.Yes:
+            return
+        if self.api(self.client.delete_site, site.id):
+            self.reload()
+
+    def edit_credentials(self):
+        site = self._selected(self.site_table, self.sites)
+        if site is not None:
+            CredentialsDialog(self, site).exec()
+            self.reload()
 
     # ---------- ユーザー ----------
     def add_user(self):

@@ -20,6 +20,7 @@ class Offer:
     reward: str = ""
     description: str = ""
     conditions: str = ""
+    site_id: int | None = None  # どのポイントサイトの案件か（自動ログインに使う）
     id: int | None = None
 
     @classmethod
@@ -30,6 +31,24 @@ class Offer:
     def to_payload(self) -> dict:
         d = asdict(self)
         d.pop("id")
+        return d
+
+
+@dataclass
+class Site:
+    """ポイントサイトのログイン画面の設定"""
+    name: str
+    login_url: str
+    username_selector: str = ""  # 空なら自動で探す
+    password_selector: str = ""
+    submit_selector: str = ""
+    has_shared_login: bool = False
+    id: int | None = None
+
+    def to_payload(self) -> dict:
+        d = asdict(self)
+        d.pop("id")
+        d.pop("has_shared_login")
         return d
 
 
@@ -130,3 +149,39 @@ class ApiClient:
 
     def set_assignments(self, user_id: int, offer_ids: list[int]) -> list[int]:
         return self._request("PUT", f"/api/admin/users/{user_id}/offers", {"offer_ids": offer_ids})["offer_ids"]
+
+    # ---------- ポイントサイト ----------
+    def offer_login(self, offer_id: int) -> dict | None:
+        """自動ログインに使う情報（ログインURL・入力欄・ID・パスワード）。登録が無ければ None"""
+        try:
+            return self._request("GET", f"/api/my/offers/{offer_id}/login")
+        except ApiError as e:
+            if e.status == 404:
+                return None
+            raise
+
+    def list_sites(self) -> list[Site]:
+        return [Site(**d) for d in self._request("GET", "/api/admin/sites")]
+
+    def create_site(self, site: Site) -> Site:
+        return Site(**self._request("POST", "/api/admin/sites", site.to_payload()))
+
+    def update_site(self, site: Site) -> Site:
+        return Site(**self._request("PUT", f"/api/admin/sites/{site.id}", site.to_payload()))
+
+    def delete_site(self, site_id: int) -> bool:
+        self._request("DELETE", f"/api/admin/sites/{site_id}")
+        return True
+
+    def list_credentials(self, site_id: int) -> dict[int, str]:
+        """{ユーザーID: ログインID}。0 は全員共通"""
+        return {d["user_id"]: d["login_id"] for d in self._request("GET", f"/api/admin/sites/{site_id}/credentials")}
+
+    def set_credential(self, site_id: int, user_id: int, login_id: str, password: str) -> bool:
+        self._request("PUT", f"/api/admin/sites/{site_id}/credentials/{user_id}",
+                      {"login_id": login_id, "password": password})
+        return True
+
+    def delete_credential(self, site_id: int, user_id: int) -> bool:
+        self._request("DELETE", f"/api/admin/sites/{site_id}/credentials/{user_id}")
+        return True

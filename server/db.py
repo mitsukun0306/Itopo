@@ -9,7 +9,7 @@ from pathlib import Path
 
 from sqlalchemy import (
     Boolean, Column, DateTime, ForeignKey, Integer, MetaData, String, Table, Text,
-    create_engine, event, func,
+    create_engine, event, func, inspect, text,
 )
 
 metadata = MetaData()
@@ -34,7 +34,31 @@ offers = Table(
     Column("conditions", Text, nullable=False, default=""),
     Column("url", Text, nullable=False),
     Column("selector", Text, nullable=False),
+    Column("site_id", Integer, ForeignKey("sites.id", ondelete="SET NULL"), nullable=True),
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
+)
+
+# ポイントサイト（ログイン画面の場所と入力欄）。案件はどのポイントサイトの案件かを site_id で持つ
+sites = Table(
+    "sites", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("name", String(100), nullable=False),
+    Column("login_url", Text, nullable=False),
+    Column("username_selector", Text, nullable=False, default=""),  # 空なら自動で探す
+    Column("password_selector", Text, nullable=False, default=""),
+    Column("submit_selector", Text, nullable=False, default=""),
+    # 全員共通のログイン情報（ユーザー別が無いときに使う）。暗号化して保存
+    Column("shared_login_enc", Text, nullable=True),
+    Column("shared_password_enc", Text, nullable=True),
+)
+
+# ユーザーごとのポイントサイトのログイン情報（暗号化して保存）
+site_credentials = Table(
+    "site_credentials", metadata,
+    Column("site_id", Integer, ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("login_enc", Text, nullable=False),
+    Column("password_enc", Text, nullable=False),
 )
 
 assignments = Table(
@@ -81,4 +105,13 @@ def make_engine(url: str | None = None):
         def _fk_on(dbapi_conn, _):  # SQLite は外部キー（削除の連動）を明示的に有効にする必要がある
             dbapi_conn.execute("PRAGMA foreign_keys=ON")
     metadata.create_all(engine)
+    _migrate(engine)
     return engine
+
+
+def _migrate(engine):
+    """既にあるデータベースに、後から増えた列を足す"""
+    cols = {c["name"] for c in inspect(engine).get_columns("offers")}
+    if "site_id" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE offers ADD COLUMN site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL"))
