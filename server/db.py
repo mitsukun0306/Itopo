@@ -52,6 +52,8 @@ sites = Table(
     Column("submit_selector", Text, nullable=False, default=""),
     # 未ログインのときだけページにある目印（例: ログインリンク）。空なら「獲得ボタンが出ない」で判断
     Column("logged_out_selector", Text, nullable=False, default=""),
+    # ログインがポップアップ（URLが変わらない）のサイト用: ログイン画面を開くボタン。空なら「ログイン」の文字で探す
+    Column("login_open_selector", Text, nullable=False, default="", server_default=""),
     # 全員共通のログイン情報（ユーザー別が無いときに使う）。暗号化して保存
     Column("shared_login_enc", Text, nullable=True),
     Column("shared_password_enc", Text, nullable=True),
@@ -130,3 +132,6 @@ def _migrate(engine):
     if "logged_out_selector" not in cols:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE sites ADD COLUMN logged_out_selector TEXT NOT NULL DEFAULT ''"))
+    if "login_open_selector" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE sites ADD COLUMN login_open_selector TEXT NOT NULL DEFAULT ''"))

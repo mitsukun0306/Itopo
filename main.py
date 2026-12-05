@@ -211,8 +211,11 @@ MASK_JS_TEMPLATE = r"""
     }
 
     // ---- 未ログインの目印（ログインリンクなど）。ボタンより優先して判断する ----
-    function hasLoggedOutMarker() {
-        try { return !!(CFG.loggedOutSel && document.querySelector(CFG.loggedOutSel)); } catch (e) { return false; }
+    function hasLoggedOutMarker() {   // 画面に出ている（非表示でない）目印だけを数える
+        if (!CFG.loggedOutSel) return false;
+        try {
+            return [...document.querySelectorAll(CFG.loggedOutSel)].some(e => e.getClientRects().length > 0);
+        } catch (e) { return false; }
     }
     function markLoggedOut() {
         if (window.__cutoutObserver) { window.__cutoutObserver.disconnect(); window.__cutoutObserver = null; }
@@ -306,7 +309,8 @@ UNMASK_JS = """
 # ポイントサイトのログイン画面で ID とパスワードを入れて送信する（獲得ボタンは押さない）
 LOGIN_FILL_JS_TEMPLATE = r"""
 (function() {
-    const USER_SEL = %s, PASS_SEL = %s, SUBMIT_SEL = %s, LOGIN_ID = %s, PASSWORD = %s, SKIP_CAPTCHA = %s;
+    const USER_SEL = %s, PASS_SEL = %s, SUBMIT_SEL = %s, LOGIN_ID = %s, PASSWORD = %s, SKIP_CAPTCHA = %s,
+          OPEN_SEL = %s, CAN_OPEN = %s;
 """ + CAPTCHA_JS_COMMON + r"""
     function visible(el) { return el && (el.offsetParent !== null || el.getClientRects().length > 0); }
     function find(sel, fallbacks) {
@@ -320,7 +324,20 @@ LOGIN_FILL_JS_TEMPLATE = r"""
     const user = find(USER_SEL, [
         'input[type=email]', 'input[autocomplete=username]', 'input[name*=mail i]', 'input[id*=mail i]',
         'input[name*=login i]', 'input[name*=user i]', 'input[type=text]', 'input:not([type])']);
-    if (!pass || !user) return 'nofield';
+    if (!pass || !user) {
+        // ポップアップ型: ログイン画面を開くボタン（「ログイン」など）を押して入力欄を出す（獲得ボタンではない）
+        if (CAN_OPEN) {
+            let opener = null;
+            if (OPEN_SEL) { try { opener = document.querySelector(OPEN_SEL); } catch (e) {} }
+            if (!opener) {
+                const words = /^(ログイン|ログインする|サインイン|log ?in|sign ?in)$/i;
+                opener = [...document.querySelectorAll('a, button, [role=button]')]
+                    .find(el => visible(el) && words.test((el.textContent || '').trim()));
+            }
+            if (opener) { opener.click(); return 'opened'; }
+        }
+        return 'nofield';
+    }
     // React などでも値が反映されるよう、ネイティブの setter で入れてイベントを出す
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     for (const [el, v] of [[user, LOGIN_ID], [pass, PASSWORD]]) {
@@ -497,6 +514,7 @@ class DetailWebView(QWidget):
         self._captcha_timer.setInterval(1000)
         self._captcha_timer.timeout.connect(self._check_captcha)
         self._skip_captcha = False
+        self._opener_clicked = False
         self._captcha_waited = 0
         # 標準ブラウザへ渡したあとは、少しして案件ページ（切り抜き）に戻す
         self._return_timer = QTimer(self)
@@ -654,10 +672,17 @@ class DetailWebView(QWidget):
     def _start_login(self, info: dict):
         self._login_info = info
         self._skip_captcha = False
+        self._opener_clicked = False
         self._login_phase = "fill"
+        self._set_state("logging_in")
+        if not info.get("login_url"):
+            # ポップアップ型: 今のページのまま、ログインボタンを押して入力欄を出す
+            self.page.runJavaScript(UNMASK_JS)
+            self._login_waited = 0
+            self._try_fill()
+            return
         login_url = QUrl(info["login_url"])
         self.page.extra_domains = {registrable_domain(login_url.host())}
-        self._set_state("logging_in")
         self.view.load(login_url)
 
     def _try_fill(self):
@@ -666,22 +691,44 @@ class DetailWebView(QWidget):
         i = self._login_info
         js = LOGIN_FILL_JS_TEMPLATE % tuple(json.dumps(v) for v in (
             i.get("username_selector", ""), i.get("password_selector", ""), i.get("submit_selector", ""),
-            i["login_id"], i["password"], self._skip_captcha))
+            i["login_id"], i["password"], self._skip_captcha,
+            i.get("login_open_selector", ""), not self._opener_clicked))
 
         def done(result):
             if self._login_phase != "fill":
                 return
-            if result == "captcha":
+            if result == "opened":
+                self._opener_clicked = True  # ログインのポップアップが出るのを待つ
+                self._login_waited = 0
+                QTimer.singleShot(800, self._try_fill)
+            elif result == "captcha":
                 self._start_captcha()
             elif result == "submitted":
                 self._login_phase = "submitted"
                 self._login_timer.start(self.LOGIN_SUBMIT_WAIT_MS)
+                QTimer.singleShot(1500, self._check_login_form_gone)
             elif self._login_waited < self.LOGIN_FIELD_WAIT_MS:
                 self._login_waited += 500
                 QTimer.singleShot(500, self._try_fill)
             else:
                 self._finish_login()  # 入力欄が見つからない
         self.page.runJavaScript(js, 0, done)
+
+    def _check_login_form_gone(self):
+        """ポップアップ型など画面が移らないログイン: パスワード欄が消えたらログインできたとみなして戻る"""
+        if self._login_phase != "submitted" or not shiboken6.isValid(self.page):
+            return
+        js = """(function(){ const p = document.querySelector('input[type=password]');
+                 return !!(p && (p.offsetParent !== null || p.getClientRects().length > 0)); })()"""
+
+        def got(still_there):
+            if self._login_phase != "submitted":
+                return
+            if still_there:
+                QTimer.singleShot(1000, self._check_login_form_gone)
+            else:
+                self._finish_login()
+        self.page.runJavaScript(js, 0, got)
 
     # ---------- ロボット確認 ----------
     CAPTCHA_WAIT_MS = 180000  # ユーザーがロボット確認をするのを待つ時間
@@ -1213,7 +1260,7 @@ class SiteDialog(QDialog):
         self.name_edit = QLineEdit(site.name if site else "")
         self.name_edit.setPlaceholderText("例: モッピー")
         self.login_url_edit = QLineEdit(site.login_url if site else "")
-        self.login_url_edit.setPlaceholderText("ログイン画面のURL")
+        self.login_url_edit.setPlaceholderText("ログイン画面のURL（ポップアップでURLが変わらないサイトは空欄）")
         auto = "空欄なら自動で探します"
         self.user_sel_edit = QLineEdit(site.username_selector if site else "")
         self.user_sel_edit.setPlaceholderText(auto)
@@ -1221,12 +1268,15 @@ class SiteDialog(QDialog):
         self.pass_sel_edit.setPlaceholderText(auto)
         self.submit_sel_edit = QLineEdit(site.submit_selector if site else "")
         self.submit_sel_edit.setPlaceholderText(auto)
+        self.open_sel_edit = QLineEdit(site.login_open_selector if site else "")
+        self.open_sel_edit.setPlaceholderText("ログインがポップアップで開くサイト用。空欄なら「ログイン」の文字のボタンを探します")
         self.logged_out_edit = QLineEdit(site.logged_out_selector if site else "")
         self.logged_out_edit.setPlaceholderText("例: a[href*='login']（空欄なら獲得ボタンが15秒出ないときに判断）")
         form.addRow("サイト名 *:", self.name_edit)
-        form.addRow("ログイン画面のURL *:", self.login_url_edit)
+        form.addRow("ログイン画面のURL:", self.login_url_edit)
         form.addRow("ID欄のセレクタ:", self.user_sel_edit)
         form.addRow("パスワード欄のセレクタ:", self.pass_sel_edit)
+        form.addRow("ログインを開くボタンのセレクタ:", self.open_sel_edit)
         form.addRow("ログインボタンのセレクタ:", self.submit_sel_edit)
         form.addRow("未ログインの目印のセレクタ:", self.logged_out_edit)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -1235,7 +1285,7 @@ class SiteDialog(QDialog):
         form.addRow(buttons)
 
     def _check(self):
-        if not (self.name_edit.text().strip() and self.login_url_edit.text().strip()):
+        if not self.name_edit.text().strip():
             QMessageBox.warning(self, "入力不足", "* の項目は必ず入力してください。")
             return
         self.accept()
@@ -1246,7 +1296,8 @@ class SiteDialog(QDialog):
                     username_selector=self.user_sel_edit.text().strip(),
                     password_selector=self.pass_sel_edit.text().strip(),
                     submit_selector=self.submit_sel_edit.text().strip(),
-                    logged_out_selector=self.logged_out_edit.text().strip())
+                    logged_out_selector=self.logged_out_edit.text().strip(),
+                    login_open_selector=self.open_sel_edit.text().strip())
 
 
 class CredentialDialog(QDialog):
@@ -1459,7 +1510,7 @@ class AdminWindow(_SessionWindow):
 
         self.site_table.setRowCount(len(sites))
         for r, site in enumerate(sites):
-            for c, v in enumerate([str(site.id), site.name, site.login_url,
+            for c, v in enumerate([str(site.id), site.name, site.login_url or "（ポップアップ）",
                                    "登録済み" if site.has_shared_login else ""]):
                 self.site_table.setItem(r, c, QTableWidgetItem(v))
 

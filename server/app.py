@@ -49,11 +49,12 @@ class OfferIn(BaseModel):
 
 class SiteIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    login_url: str = Field(min_length=1)
+    login_url: str = ""  # 空ならポップアップ型（今のページでログインボタンを押して開く）
     username_selector: str = ""
     password_selector: str = ""
     submit_selector: str = ""
     logged_out_selector: str = ""
+    login_open_selector: str = ""
 
 
 class CredentialIn(BaseModel):
@@ -96,6 +97,7 @@ def _site_out(row) -> dict:
     return {"id": row.id, "name": row.name, "login_url": row.login_url,
             "username_selector": row.username_selector, "password_selector": row.password_selector,
             "submit_selector": row.submit_selector, "logged_out_selector": row.logged_out_selector,
+            "login_open_selector": row.login_open_selector,
             "has_shared_login": row.shared_login_enc is not None}
 
 

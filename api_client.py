@@ -47,6 +47,7 @@ class Site:
     password_selector: str = ""
     submit_selector: str = ""
     logged_out_selector: str = ""  # 未ログインのときだけある要素（空なら獲得ボタンが出ないことで判断）
+    login_open_selector: str = ""  # ポップアップ型のログインを開くボタン（login_url が空のとき。空なら文字で探す）
     has_shared_login: bool = False
     id: int | None = None
 

@@ -112,6 +112,12 @@ test_offers.append(seed.create_offer(main.Offer(
     site_id=site2.id)))
 test_offers.append(seed.create_offer(main.Offer(
     name="テスト10: Cloudflare の確認画面", url="http://site.localhost:8765/challenge.html", selector="#get-btn")))
+# テスト11: ログインがポップアップで開くサイト（ログイン画面のURLなし・開くボタンは「ログイン」の文字で探させる）
+site3 = seed.create_site(main.Site(name="ポップアップ型サイト", login_url="", logged_out_selector="#open-login"))
+seed.set_credential(site3.id, taro.id, "taro@example.jp", "point-pass")
+test_offers.append(seed.create_offer(main.Offer(
+    name="テスト11: ポップアップ型ログイン", url="http://site.localhost:8765/members3.html", selector="#get-btn",
+    site_id=site3.id)))
 seed.set_assignments(taro.id, [o.id for o in test_offers])
 
 app = QApplication(sys.argv)
@@ -140,7 +146,7 @@ admin_client.login("admin", "adminpass1")
 admin_win = main.AdminWindow(admin_client)
 check("管理者画面: 案件・ユーザー・割り振り・ポイントサイトのタブがある",
       [admin_win.tabs.tabText(i) for i in range(admin_win.tabs.count())] == ["案件", "ユーザー", "割り振り", "ポイントサイト"])
-check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 10,
+check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 11,
       str(admin_win.offer_table.rowCount()))
 admin_win.close()
 
@@ -495,6 +501,19 @@ def _():
     dv.page.runJavaScript("document.getElementById('cf-ok').click()")  # ユーザーが確認する
     wait_until(lambda: dv.state == "found",
                lambda: check("テスト10: 確認後のページでボタンが切り抜かれる", dv.state == "found", str(states)))
+
+
+# --- テスト11: ログインがポップアップ（URLが変わらない）サイトでも、開くボタンを押して自動ログインする ---
+@step
+def _():
+    states.clear()
+    opened.clear()
+    win.show_offer(offers[9])
+    def cb():
+        check("テスト11: ポップアップ型でも自動ログインしてボタンが出る",
+              dv.state == "found" and "logging_in" in states, str(states))
+        check("テスト11: 獲得ボタンは自動で押されない", not opened, str(opened))
+    wait_until(lambda: dv.state in ("found", "notfound", "login_failed"), cb)
 
 
 def finish():

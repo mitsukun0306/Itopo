@@ -348,3 +348,10 @@ def test_qr_mode_offer(client, admin):
     assert make_offer(client, admin)["mode"] == "redirect"  # 省略時は従来の「ブラウザで開く」
     r = client.post("/api/admin/offers", headers=admin, json={**OFFER, "mode": "other"})
     assert r.status_code == 422
+
+
+def test_popup_login_site(client, admin):
+    r = client.post("/api/admin/sites", headers=admin,
+                    json={"name": "Freecash", "login_url": "", "login_open_selector": "#open-login"})
+    assert r.status_code == 201, r.text
+    assert r.json()["login_url"] == "" and r.json()["login_open_selector"] == "#open-login"
