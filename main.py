@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage
+import shiboken6
 
 # ==========================================
 # データモデル
@@ -51,9 +52,14 @@ MASK_JS_TEMPLATE = r"""
         window.__cutoutTargets = [];
     }
 
-    const target = document.querySelector(SELECTOR);
-    if (!target) return;
+    // 前回の待機処理が残っていれば止める
+    if (window.__cutoutObserver) {
+        window.__cutoutObserver.disconnect();
+        window.__cutoutObserver = null;
+    }
+    clearTimeout(window.__cutoutTimer);
 
+    function applyMask(target) {
     // 1. すべての要素を非表示にし、クリックも透過させるCSS
     const style = document.createElement('style');
     style.id = STYLE_ID;
@@ -75,11 +81,38 @@ MASK_JS_TEMPLATE = r"""
     
     // 3. ボタンを画面中央へ
     target.scrollIntoView({block: 'center', inline: 'center'});
+    }
+
+    // ボタンが既にあればすぐ切り抜く。無ければ後から描画されるのを待つ
+    const found = document.querySelector(SELECTOR);
+    if (found) { applyMask(found); return; }
+
+    const WAIT_MS = 15000;  // これ以上待っても出なければ諦める
+    const observer = new MutationObserver(() => {
+        const t = document.querySelector(SELECTOR);
+        if (t) {
+            observer.disconnect();
+            window.__cutoutObserver = null;
+            clearTimeout(window.__cutoutTimer);
+            applyMask(t);
+        }
+    });
+    observer.observe(document.documentElement, {childList: true, subtree: true});
+    window.__cutoutObserver = observer;
+    window.__cutoutTimer = setTimeout(() => {
+        observer.disconnect();
+        window.__cutoutObserver = null;
+    }, WAIT_MS);
 })();
 """
 
 UNMASK_JS = """
 (function() {
+    if (window.__cutoutObserver) {
+        window.__cutoutObserver.disconnect();
+        window.__cutoutObserver = null;
+    }
+    clearTimeout(window.__cutoutTimer);
     const style = document.getElementById('__cutout_style');
     if (style) style.remove();
     if (window.__cutoutTargets) {
@@ -93,38 +126,58 @@ UNMASK_JS = """
 """
 
 # ==========================================
+# ドメイン判定
+# ==========================================
+# 「co.jp」のように2階層で1つの区切りになる末尾
+_SECOND_LEVEL_SUFFIXES = {
+    "co.jp", "ne.jp", "or.jp", "ac.jp", "ad.jp", "ed.jp", "go.jp", "gr.jp", "lg.jp",
+    "co.uk", "org.uk", "ac.uk", "com.au", "net.au", "org.au",
+    "co.kr", "com.cn", "com.tw", "com.hk", "com.sg", "co.nz",
+}
+
+def registrable_domain(host: str) -> str:
+    """サブドメインを除いたサイト単位のドメインを返す（例: www.example.co.jp → example.co.jp）"""
+    host = host.lower().rstrip(".")
+    labels = host.split(".")
+    if len(labels) < 2 or host.replace(".", "").isdigit():
+        return host  # localhost や IP アドレスはそのまま
+    if len(labels) >= 3 and ".".join(labels[-2:]) in _SECOND_LEVEL_SUFFIXES:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+# ==========================================
 # 外部ブラウザ起動用のカスタムページ
 # ==========================================
 class ExternalBrowserPage(QWebEnginePage):
     def __init__(self, profile, parent=None):
         super().__init__(profile, parent)
-        self.initial_domain = ""
+        self.initial_domain = ""  # 案件URLの登録ドメイン（load_offer でセット）
 
     def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame):
-        url_str = url.toString()
-        
-        # 初期ドメインを記録
-        if not self.initial_domain and self.url().isValid() and self.url().toString() != "about:blank":
-            self.initial_domain = self.url().host()
+        # iframe（広告など）の読み込みは対象外。http(s) 以外（about:blank 等）もそのまま通す
+        if is_main_frame and self.initial_domain and url.scheme() in ("http", "https"):
+            # 案件のサイトと異なるサイトへ遷移しようとした場合（提携先への移動など）
+            if registrable_domain(url.host()) != self.initial_domain:
+                # WebView内での遷移をキャンセルし、OSの標準ブラウザで開く
+                QDesktopServices.openUrl(url)
+                return False  # 遷移を拒否
 
-        # 案件の初期ドメインと異なるサイトへ遷移しようとした場合（提携先への移動など）
-        if self.initial_domain and url.host() != self.initial_domain:
-            # WebView内での遷移をキャンセルし、OSの標準ブラウザで開く
-            QDesktopServices.openUrl(url)
-            return False  # 遷移を拒否
-            
         return super().acceptNavigationRequest(url, nav_type, is_main_frame)
 
     def createWindow(self, _type):
         # target="_blank" などで新しいウィンドウが要求された場合
-        page = ExternalBrowserPage(self.profile(), self)
-        page.urlChanged.connect(self._on_new_window_url)
-        return page
+        return _PopupPage(self.profile(), self)
 
-    def _on_new_window_url(self, url):
-        if url.isValid() and url.toString() != "about:blank":
+
+class _PopupPage(QWebEnginePage):
+    """新しいウィンドウの最初の遷移先をOSの標準ブラウザで開き、自分は破棄する一時ページ"""
+
+    def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame):
+        if url.scheme() in ("http", "https"):
             QDesktopServices.openUrl(url)
-            self.deleteLater() # 不要になった一時ページを削除
+            self.deleteLater()
+            return False
+        return super().acceptNavigationRequest(url, nav_type, is_main_frame)
 
 # ==========================================
 # 案件追加ダイアログ
@@ -176,12 +229,12 @@ class DetailWebView(QWidget):
 
     def load_offer(self, offer: Offer):
         self.current_selector = offer.selector
-        self.page.initial_domain = "" # ドメインをリセット
+        # 前の案件のURLが残っていても影響しないよう、新しい案件URLから直接決める
+        self.page.initial_domain = registrable_domain(QUrl(offer.url).host())
         self.view.load(QUrl(offer.url))
 
     def _on_load_finished(self, ok):
         if ok and self.current_selector:
-            self.page.runJavaScript("window.__hasScrolled = false;")
             js = MASK_JS_TEMPLATE % json.dumps(self.current_selector)
             self.page.runJavaScript(js)
 
@@ -251,6 +304,13 @@ class MainWindow(QMainWindow):
                 self.refresh_list()
             else:
                 QMessageBox.warning(self, "エラー", "すべての項目を入力してください。")
+
+    def closeEvent(self, event):
+        # プロファイルより先に WebView（とページ）を破棄する。
+        # 逆順だと終了時に "Release of profile requested but WebEnginePage still not deleted" と警告が出る
+        if shiboken6.isValid(self.detail_view.view):
+            shiboken6.delete(self.detail_view.view)
+        super().closeEvent(event)
 
     def on_item_clicked(self, item: QListWidgetItem):
         offer = item.data(Qt.UserRole)

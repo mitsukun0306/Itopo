@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト1: 後から表示されるボタン</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<h1>テスト1: 後から表示されるボタン</h1>
+<div class="noise">ここは隠れるはずの部分です（広告やバナーの代わり）</div>
+<p>2秒後にボタンが出ます。</p>
+<div id="slot"></div>
+<script>
+setTimeout(() => {
+  document.getElementById("slot").innerHTML =
+    "<a id=\"get-btn\" href=\"http://127.0.0.1:8765/partner.html\">ポイント獲得（外部へ）</a>";
+}, 2000);
+</script>
+<div class="noise">ここも隠れるはずの部分です</div>
+</body></html>
