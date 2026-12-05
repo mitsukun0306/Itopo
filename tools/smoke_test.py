@@ -332,6 +332,20 @@ def _():
     wait_state(at("/members.html"), cb)
 
 
+# --- テスト7: ボタンを押すと、ポイントサイト内のクリック計測はアプリ内のログイン状態のまま通り、
+#              広告主だけが標準ブラウザで開く。その後アプリは案件ページに戻る ---
+@step
+def _():
+    click()
+    wait_opened(lambda: check("テスト7: クリック計測はログイン状態のまま行われる（標準ブラウザへはその先だけ）",
+                              opened == [PARTNER + "?via=loggedin"], str(opened)))
+
+@step
+def _():
+    wait_state(at("/members.html"),
+               lambda s: check("テスト7: ボタンを押した後は案件ページ（切り抜き）に戻る", at("/members.html")(s), str(s)))
+
+
 def finish():
     print()
     for name, ok, detail in results:

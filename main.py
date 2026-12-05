@@ -224,19 +224,34 @@ def registrable_domain(host: str) -> str:
 # 外部ブラウザ起動用のカスタムページ
 # ==========================================
 class ExternalBrowserPage(QWebEnginePage):
+    """案件のサイト内はアプリ内で表示し、別のサイトへ移るときだけ標準ブラウザで開くページ。
+
+    ポイントサイト内の遷移（獲得ボタンのクリック計測など）はアプリ内のログイン状態のまま行い、
+    広告主や ASP など別サイトへ移る時点で標準ブラウザへ渡す。
+    """
+    external_opened = Signal(QUrl)  # 標準ブラウザで開いたとき
+
     def __init__(self, profile, parent=None):
         super().__init__(profile, parent)
         self.initial_domain = ""  # 案件URLの登録ドメイン（load_offer でセット）
         self.extra_domains: set[str] = set()  # 自動ログイン中だけ許すログイン画面のドメイン
 
+    def is_inside(self, url: QUrl) -> bool:
+        """アプリ内（ログイン状態のまま）で開いてよい URL か"""
+        domain = registrable_domain(url.host())
+        return domain == self.initial_domain or domain in self.extra_domains
+
+    def open_external(self, url: QUrl):
+        QDesktopServices.openUrl(url)
+        self.external_opened.emit(url)
+
     def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame):
         # iframe（広告など）の読み込みは対象外。http(s) 以外（about:blank 等）もそのまま通す
         if is_main_frame and self.initial_domain and url.scheme() in ("http", "https"):
             # 案件のサイトと異なるサイトへ遷移しようとした場合（提携先への移動など）
-            domain = registrable_domain(url.host())
-            if domain != self.initial_domain and domain not in self.extra_domains:
+            if not self.is_inside(url):
                 # WebView内での遷移をキャンセルし、OSの標準ブラウザで開く
-                QDesktopServices.openUrl(url)
+                self.open_external(url)
                 return False  # 遷移を拒否
 
         return super().acceptNavigationRequest(url, nav_type, is_main_frame)
@@ -247,11 +262,23 @@ class ExternalBrowserPage(QWebEnginePage):
 
 
 class _PopupPage(QWebEnginePage):
-    """新しいウィンドウの最初の遷移先をOSの標準ブラウザで開き、自分は破棄する一時ページ"""
+    """target="_blank" などの新しいウィンドウの行き先を振り分ける一時ページ。
+
+    - ポイントサイト内の URL（クリック計測用のURLなど）は、ログイン状態を保つため元のページで開く
+      （その先で別サイトへ移るときに標準ブラウザへ渡る）
+    - 別サイトの URL はそのまま標準ブラウザで開く
+    """
+
+    def __init__(self, profile, opener: ExternalBrowserPage):
+        super().__init__(profile, opener)
+        self.opener = opener
 
     def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame):
         if url.scheme() in ("http", "https"):
-            QDesktopServices.openUrl(url)
+            if self.opener.initial_domain and self.opener.is_inside(url):
+                self.opener.load(url)
+            else:
+                self.opener.open_external(url)
             self.deleteLater()
             return False
         return super().acceptNavigationRequest(url, nav_type, is_main_frame)
@@ -300,6 +327,11 @@ class DetailWebView(QWidget):
         self._login_timer = QTimer(self)
         self._login_timer.setSingleShot(True)
         self._login_timer.timeout.connect(self._finish_login)
+        # 標準ブラウザへ渡したあとは、少しして案件ページ（切り抜き）に戻す
+        self._return_timer = QTimer(self)
+        self._return_timer.setSingleShot(True)
+        self._return_timer.timeout.connect(self.reload_offer)
+        self.page.external_opened.connect(self._on_external_opened)
         self.view.loadStarted.connect(self._on_load_started)
         self.view.loadFinished.connect(self._on_load_finished)
 
@@ -314,7 +346,12 @@ class DetailWebView(QWidget):
         self.notfound_reason = ""
         self._load(offer)
 
+    def _on_external_opened(self, _url):
+        if not self._login_phase and not self.full_page:
+            self._return_timer.start(1500)
+
     def _load(self, offer: Offer):
+        self._return_timer.stop()
         self.current_offer = offer
         self.current_selector = offer.selector
         self.full_page = False
@@ -374,8 +411,15 @@ class DetailWebView(QWidget):
         self.page.runJavaScript("window.__cutoutState || ''", 0, got)
 
     # ---------- 自動ログイン ----------
+    def _on_offer_page(self) -> bool:
+        def bare(u: QUrl) -> str:
+            return u.toString().split("#")[0]
+        return self.current_offer is not None and bare(self.view.url()) == bare(QUrl(self.current_offer.url))
+
     def _not_found(self):
-        if not self._login_tried and self.login_provider and self.current_offer is not None:
+        # 自動ログインは案件ページそのものでボタンが無いときだけ（ボタンを押した後の途中のページでは行わない）
+        if (not self._login_tried and self.login_provider and self.current_offer is not None
+                and self._on_offer_page()):
             self._login_tried = True
             self._login_info = None
             info = self.login_provider(self.current_offer)
