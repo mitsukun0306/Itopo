@@ -292,8 +292,8 @@ def _():
     def cb():
         check("テスト5: ボタンが無いと「ログインする」案内が出る",
               dv.state == "notfound" and win.detail.status_button.isVisible(), dv.state)
-        check("テスト5: 自動ログインできない理由（ポイントサイト未設定）が出る",
-              "ポイントサイトが設定されていない" in win.detail.status_label.text(), win.detail.status_label.text())
+        check("テスト5: 自動ログインできない理由（設定なし）が出る",
+              "自動ログインの設定がない" in win.detail.status_label.text(), win.detail.status_label.text())
     wait_until(lambda: dv.state == "notfound", cb)
 
 @step
@@ -303,7 +303,7 @@ def _():
 
 @step
 def _():
-    win.detail.status_button.click()  # 「ポイントサイトにログインする」
+    win.detail.status_button.click()  # 「ログインする」
     wait_state(lambda s: s.get("noise") == "visible",
                lambda s: check("テスト5: ログイン用にページ全体を表示できる",
                                s.get("noise") == "visible" and dv.state == "fullpage", f"{s} {dv.state}"))

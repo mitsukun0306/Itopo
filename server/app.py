@@ -226,8 +226,9 @@ def create_app(engine=None) -> FastAPI:
         """割り振られた案件のポイントサイトに自動ログインするための情報（本人の分か全員共通の分）"""
         offer = conn.execute(_my_offers_query(user).where(db.offers.c.id == offer_id)).first()
         if offer is None or offer.site_id is None:
-            raise HTTPException(404, "この案件にはポイントサイトが設定されていないため、自動ログインできません"
-                                     "（管理者: 案件の編集で「ポイントサイト」を選んでください）")
+            # ユーザーの画面にそのまま出る文言（「ポイントサイト」という言葉は使わない）
+            raise HTTPException(404, "この案件は自動ログインの設定がないため、自動ログインできません"
+                                     "（管理者に設定を依頼してください）")
         site = conn.execute(select(db.sites).where(db.sites.c.id == offer.site_id)).first()
         cred = conn.execute(select(db.site_credentials).where(
             db.site_credentials.c.site_id == site.id, db.site_credentials.c.user_id == user.id)).first()
@@ -236,8 +237,8 @@ def create_app(engine=None) -> FastAPI:
         elif site.shared_login_enc is not None:
             login_enc, password_enc = site.shared_login_enc, site.shared_password_enc
         else:
-            raise HTTPException(404, "ポイントサイトのログイン情報が登録されていないため、自動ログインできません"
-                                     "（管理者: 「ポイントサイト」タブの「ログイン情報」で登録してください）")
+            raise HTTPException(404, "ログイン情報が登録されていないため、自動ログインできません"
+                                     "（管理者に登録を依頼してください）")
         return {**_site_out(site), "login_id": decrypt(login_enc), "password": decrypt(password_enc)}
 
     # ---------- 管理者: 案件 ----------

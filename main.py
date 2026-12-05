@@ -353,7 +353,7 @@ class DetailWebView(QWidget):
         self.view.loadFinished.connect(self._on_load_finished)
 
     _BLIND_TEXT = {
-        "logging_in": "ポイントサイトに自動でログインしています…",
+        "logging_in": "自動でログインしています…",
         "notfound": "獲得ボタンを表示できませんでした",
         "login_failed": "獲得ボタンを表示できませんでした",
     }
@@ -754,24 +754,24 @@ class OfferDetailPanel(QWidget):
         "found": ("color: #666;",
                   "下のボタンを押すと、いつものブラウザ（Chrome や Edge など）で広告主のページが開きます。", ""),
         "notfound": ("color: #a04000; background: #fff4e5; padding: 6px; border-radius: 4px;",
-                     "獲得ボタンが見つかりませんでした。ポイントサイトにログインしていない可能性があります"
+                     "獲得ボタンが見つかりませんでした。ログインしていない可能性があります"
                      "（ログインしていても出ない場合は、案件の設定を管理者に確認してください）。",
-                     "ポイントサイトにログインする"),
+                     "ログインする"),
         "logging_in": ("color: #1f4e79; background: #e8f1fb; padding: 6px; border-radius: 4px;",
-                       "ポイントサイトに自動でログインしています…", ""),
+                       "自動でログインしています…", ""),
         "login_failed": ("color: #a04000; background: #fff4e5; padding: 6px; border-radius: 4px;",
                          "自動ログインできませんでした（ID・パスワードの誤りや画像認証の可能性があります）。"
                          "手動でログインするか、管理者にログイン情報の確認を依頼してください。",
-                         "ポイントサイトにログインする"),
+                         "ログインする"),
         "fullpage": ("color: #1f4e79; background: #e8f1fb; padding: 6px; border-radius: 4px;",
-                     "ページ全体を表示しています。ポイントサイトにログインしたら「案件ページに戻る」を押してください。",
+                     "ページ全体を表示しています。ログインしたら「案件ページに戻る」を押してください。",
                      "案件ページに戻る"),
     }
 
     def _on_state(self, state: str):
         style, text, button = self._MESSAGES.get(state, self._MESSAGES["loading"])
         if state == "notfound" and self.web.notfound_reason:
-            text = "獲得ボタンが見つからないため、ポイントサイトに未ログインと判断しました。" + self.web.notfound_reason
+            text = "獲得ボタンが見つからないため、未ログインと判断しました。" + self.web.notfound_reason
         self.status_label.setStyleSheet(style)
         self.status_label.setText(text)
         self.status_button.setText(button)
