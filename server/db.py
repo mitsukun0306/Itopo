@@ -40,6 +40,9 @@ offers = Table(
     # 案件の種類: "redirect"（ボタンを押すと標準ブラウザで開く） / "qr"（ボタンを押すと出るQRコードをスマホで読む）
     Column("mode", String(16), nullable=False, default="redirect", server_default="redirect"),
     Column("qr_selector", Text, nullable=False, default="", server_default=""),  # 空なら自動で探す
+    # 代替表示: 管理者が登録したQR画像（data URL）。qr_image_enabled がオンならページを読み込まずにこの画像を見せる
+    Column("qr_image", Text, nullable=False, default="", server_default=""),
+    Column("qr_image_enabled", Boolean, nullable=False, default=False, server_default=text("false")),
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
 )
 
@@ -134,6 +137,10 @@ def _migrate(engine):
             conn.execute(text("ALTER TABLE offers ADD COLUMN mode VARCHAR(16) NOT NULL DEFAULT 'redirect'"))
         if "qr_selector" not in cols:
             conn.execute(text("ALTER TABLE offers ADD COLUMN qr_selector TEXT NOT NULL DEFAULT ''"))
+        if "qr_image" not in cols:
+            conn.execute(text("ALTER TABLE offers ADD COLUMN qr_image TEXT NOT NULL DEFAULT ''"))
+        if "qr_image_enabled" not in cols:
+            conn.execute(text("ALTER TABLE offers ADD COLUMN qr_image_enabled BOOLEAN NOT NULL DEFAULT FALSE"))
     cols = {c["name"] for c in inspect(engine).get_columns("sites")}
     if "logged_out_selector" not in cols:
         with engine.begin() as conn:

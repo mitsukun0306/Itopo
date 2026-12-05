@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -45,6 +45,16 @@ class OfferIn(BaseModel):
     site_id: int | None = None
     mode: str = Field(default="redirect", pattern="^(redirect|qr)$")
     qr_selector: str = ""
+    # 代替表示用のQR画像（data:image/png;base64,... など。最大およそ2MB）
+    qr_image: str = Field(default="", max_length=3_000_000,
+                          pattern=r"^(|data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+)$")
+    qr_image_enabled: bool = False
+
+    @model_validator(mode="after")
+    def _image_required(self):
+        if self.qr_image_enabled and not self.qr_image:
+            raise ValueError("QR画像を表示するには画像を登録してください")
+        return self
 
 
 class SiteIn(BaseModel):
@@ -90,6 +100,7 @@ def _offer_out(row) -> dict:
     return {"id": row.id, "name": row.name, "reward": row.reward, "description": row.description,
             "conditions": row.conditions, "url": row.url, "selector": row.selector,
             "site_id": row.site_id, "mode": row.mode, "qr_selector": row.qr_selector,
+            "qr_image": row.qr_image, "qr_image_enabled": bool(row.qr_image_enabled),
             # 未ログインの目印（アプリが案件ページで使う）。サイト未設定なら空
             "logged_out_selector": getattr(row, "logged_out_selector", None) or ""}
 

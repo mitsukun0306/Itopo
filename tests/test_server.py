@@ -382,3 +382,26 @@ def test_migration_adds_blind_enabled_to_old_users_table(tmp_path):
     e = db.make_engine(f"sqlite:///{path}")
     with e.connect() as conn:
         assert conn.execute(db.users.select()).first().blind_enabled is True
+
+
+PNG_1PX = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+           "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+
+def test_qr_image_fallback(client, admin):
+    o = make_offer(client, admin, mode="qr")
+    assert o["qr_image"] == "" and o["qr_image_enabled"] is False
+    body = {**{k: o[k] for k in ("name", "url", "selector", "mode")}, "qr_image": PNG_1PX, "qr_image_enabled": True}
+    r = client.put(f"/api/admin/offers/{o['id']}", headers=admin, json=body)
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["qr_image"] == PNG_1PX and got["qr_image_enabled"] is True
+    # 画像なしでオンにはできない・画像以外は拒否
+    assert client.put(f"/api/admin/offers/{o['id']}", headers=admin,
+                      json={**body, "qr_image": ""}).status_code == 422
+    assert client.put(f"/api/admin/offers/{o['id']}", headers=admin,
+                      json={**body, "qr_image": "javascript:alert(1)"}).status_code == 422
+    u = make_user(client, admin)
+    client.put(f"/api/admin/users/{u['id']}/offers", headers=admin, json={"offer_ids": [o["id"]]})
+    mine = client.get("/api/my/offers", headers=login(client, "taro", "taropass1")).json()
+    assert mine[0]["qr_image_enabled"] is True and mine[0]["qr_image"] == PNG_1PX

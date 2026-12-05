@@ -23,6 +23,8 @@ class Offer:
     site_id: int | None = None  # どのポイントサイトの案件か（自動ログインに使う）
     mode: str = "redirect"  # "redirect"（標準ブラウザで開く） / "qr"（押すと出るQRコードをスマホで読む）
     qr_selector: str = ""  # QRコード型で、QRコードの要素のセレクタ（空なら自動で探す）
+    qr_image: str = ""  # 代替表示用に管理者が登録したQR画像（data URL）
+    qr_image_enabled: bool = False  # オンならページを読み込まず qr_image をそのまま見せる
     logged_out_selector: str = ""  # サイトの「未ログインの目印」（サーバーが付ける。保存はしない）
     id: int | None = None
 

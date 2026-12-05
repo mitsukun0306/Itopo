@@ -532,6 +532,41 @@ def _():
     wait_until(lambda: dv.state in ("found", "notfound"), cb)
 
 
+# --- テスト13: 代替として登録したQR画像をそのまま表示する ---
+@step
+def _():
+    import base64
+    from PySide6.QtCore import QBuffer
+    img = main.QImage(29, 29, main.QImage.Format_RGB32)
+    img.fill(0xFFFFFF)
+    buf = QBuffer()
+    buf.open(QBuffer.WriteOnly)
+    img.save(buf, "PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(bytes(buf.data())).decode()
+    dlg = main.OfferDialog(main.Offer(name="画像QR", url="http://site.localhost:8765/qr.html", selector="#get-btn", mode="qr",
+                                      qr_image=data_url, qr_image_enabled=True, id=99))
+    got = dlg.get_data()
+    check("テスト13: 管理者画面でQR画像の表示を切り替えられる",
+          got.qr_image == data_url and got.qr_image_enabled and dlg.qr_image_check.isEnabled(), str(got.qr_image_enabled))
+    dlg.qr_image_check.setChecked(False)
+    check("テスト13: チェックを外すと通常の表示に戻せる", not dlg.get_data().qr_image_enabled, "")
+    states.clear()
+    win.show_offer(got)
+    d = win.detail
+    def cb():
+        check("テスト13: 登録したQR画像だけが表示され、ページは読み込まない",
+              d.qr_image_label.isVisible() and not d.web.isVisible()
+              and d.qr_image_label.pixmap() is not None and not d.qr_image_label.pixmap().isNull()
+              and d.web.current_offer is None, str(states))
+        check("テスト13: QRコードを読み取る案内が出る", "QRコード" in d.status_label.text(), d.status_label.text())
+        win.show_offer(offers[0])
+        wait_until(lambda: dv.state == "found",
+                   lambda: check("テスト13: 通常の案件に切り替えるとページ表示に戻る",
+                                 d.web.isVisible() and not d.qr_image_label.isVisible() and dv.state == "found",
+                                 dv.state))
+    QTimer.singleShot(1500, cb)
+
+
 def finish():
     print()
     for name, ok, detail in results:

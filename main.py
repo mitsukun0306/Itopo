@@ -13,8 +13,8 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEventLoop, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QByteArray, QEventLoop, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -370,6 +370,34 @@ _SECOND_LEVEL_SUFFIXES = {
     "co.kr", "com.cn", "com.tw", "com.hk", "com.sg", "co.nz",
 }
 
+QR_IMAGE_MAX_BYTES = 2 * 1024 * 1024
+_IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp"}
+
+
+def image_file_to_data_url(path: str) -> str:
+    """管理者が選んだQR画像ファイルを、サーバーに保存できる data URL にする"""
+    import base64
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in _IMAGE_TYPES:
+        raise ValueError("PNG・JPEG・GIF・WebP の画像を選んでください。")
+    with open(path, "rb") as f:
+        data = f.read()
+    if len(data) > QR_IMAGE_MAX_BYTES:
+        raise ValueError("画像が大きすぎます（2MBまで）。")
+    if QImage.fromData(data).isNull():
+        raise ValueError("画像として読み込めませんでした。")
+    return f"data:image/{_IMAGE_TYPES[ext]};base64," + base64.b64encode(data).decode("ascii")
+
+
+def pixmap_from_data_url(data_url: str) -> "QPixmap | None":
+    if not data_url or ";base64," not in data_url:
+        return None
+    pix = QPixmap()
+    if not pix.loadFromData(QByteArray.fromBase64(data_url.split(";base64,", 1)[1].encode("ascii"))):
+        return None
+    return pix
+
+
 def registrable_domain(host: str) -> str:
     """サブドメインを除いたサイト単位のドメインを返す（例: www.example.co.jp → example.co.jp）"""
     host = host.lower().rstrip(".")
@@ -580,6 +608,17 @@ class DetailWebView(QWidget):
         self.page.initial_domain = registrable_domain(QUrl(offer.url).host())
         self._set_state("loading")
         self.view.load(QUrl(offer.url))
+
+    def unload(self):
+        """案件ページを閉じる（QR画像の代替表示に切り替えるとき）"""
+        self._return_timer.stop()
+        self._cancel_login()
+        self._poll.stop()
+        self.current_offer = None
+        self.full_page = False
+        self.view.stop()
+        self.view.setUrl(QUrl("about:blank"))
+        self._set_state("loading")
 
     def show_full_page(self):
         """ポイントサイトにログインするため、切り抜きをやめてページ全体を見せる"""
@@ -1012,6 +1051,12 @@ class OfferDetailPanel(QWidget):
         self.web = DetailWebView(profile)
         self.web.state_changed.connect(self._on_state)
         lay.addWidget(self.web, 1)
+        # 代替表示: 管理者が登録したQR画像をそのまま見せる（このときはページを読み込まない）
+        self.qr_image_label = QLabel(alignment=Qt.AlignCenter)
+        self.qr_image_label.setStyleSheet("background: white;")
+        self.qr_image_label.hide()
+        lay.addWidget(self.qr_image_label, 1)
+        self._qr_pixmap: QPixmap | None = None
         self._on_state("loading")
 
     _MESSAGES = {
@@ -1039,6 +1084,8 @@ class OfferDetailPanel(QWidget):
     }
 
     def _on_state(self, state: str):
+        if self.qr_image_label.isVisible() or self._qr_pixmap is not None:
+            return  # QR画像を表示中はページの状態を出さない
         style, text, button = self._MESSAGES.get(state, self._MESSAGES["loading"])
         offer = self.web.current_offer
         if state == "found" and offer is not None and offer.mode == "qr":
@@ -1065,7 +1112,36 @@ class OfferDetailPanel(QWidget):
         self.conditions_label.setText(offer.conditions)
         self.conditions_title.setVisible(bool(offer.conditions))
         self.conditions_label.setVisible(bool(offer.conditions))
+        pix = pixmap_from_data_url(offer.qr_image) if offer.qr_image_enabled else None
+        if pix is not None:
+            self.web.unload()
+            self.web.hide()
+            self._qr_pixmap = pix
+            self.qr_image_label.show()
+            self._fit_qr_image()
+            self.status_label.setStyleSheet(self._MESSAGES["qr"][0])
+            self.status_label.setText(self._MESSAGES["qr"][1])
+            self.status_button.hide()
+            return
+        self._qr_pixmap = None
+        self.qr_image_label.hide()
+        self.web.show()
         self.web.load_offer(offer)
+
+    def _fit_qr_image(self):
+        if self._qr_pixmap is None:
+            return
+        side = max(64, min(self.qr_image_label.width(), self.qr_image_label.height(), 420) - 16)
+        pix = self._qr_pixmap
+        if pix.width() > side or pix.height() > side or pix.width() < 200:
+            # 小さすぎる画像は読み取りやすいようドットのまま拡大する
+            mode = Qt.FastTransformation if pix.width() < 200 else Qt.SmoothTransformation
+            pix = pix.scaled(side, side, Qt.KeepAspectRatio, mode)
+        self.qr_image_label.setPixmap(pix)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_qr_image()
 
 
 # ==========================================
@@ -1191,10 +1267,54 @@ class OfferDialog(QDialog):
         self.qr_edit.setEnabled(self.mode_combo.currentData() == "qr")
         form.addRow("案件の種類:", self.mode_combo)
         form.addRow("QRコードのセレクタ:", self.qr_edit)
+        # 代替: 登録したQR画像をそのまま表示（サイトを読み込まない）
+        self._qr_image = offer.qr_image if offer else ""
+        img_row = QHBoxLayout()
+        self.qr_preview = QLabel()
+        self.qr_preview.setFixedSize(96, 96)
+        self.qr_preview.setAlignment(Qt.AlignCenter)
+        self.qr_preview.setStyleSheet("border: 1px solid #ccc; color: #888;")
+        choose_btn = QPushButton("画像を選ぶ…")
+        choose_btn.clicked.connect(self._choose_qr_image)
+        clear_btn = QPushButton("画像を外す")
+        clear_btn.clicked.connect(lambda: self._set_qr_image(""))
+        img_row.addWidget(self.qr_preview)
+        img_row.addWidget(choose_btn)
+        img_row.addWidget(clear_btn)
+        img_row.addStretch(1)
+        form.addRow("QR画像（代替）:", img_row)
+        self.qr_image_check = QCheckBox("登録したQR画像をそのまま表示する（案件ページは読み込まない）")
+        self.qr_image_check.setChecked(bool(offer and offer.qr_image_enabled))
+        form.addRow("", self.qr_image_check)
+        self._set_qr_image(self._qr_image)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._check)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def _set_qr_image(self, data_url: str):
+        self._qr_image = data_url
+        pix = pixmap_from_data_url(data_url)
+        if pix is None:
+            self.qr_preview.setPixmap(QPixmap())
+            self.qr_preview.setText("なし")
+        else:
+            self.qr_preview.setPixmap(pix.scaled(94, 94, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.qr_image_check.setEnabled(pix is not None)
+        if pix is None:
+            self.qr_image_check.setChecked(False)
+
+    def _choose_qr_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "QR画像を選ぶ", "", "画像 (*.png *.jpg *.jpeg *.gif *.webp)")
+        if not path:
+            return
+        try:
+            data_url = image_file_to_data_url(path)
+        except ValueError as e:
+            QMessageBox.warning(self, "画像を使えません", str(e))
+            return
+        self._set_qr_image(data_url)
+        self.qr_image_check.setChecked(True)
 
     def _check(self):
         if not (self.name_edit.text().strip() and self.url_edit.text().strip()
@@ -1215,6 +1335,8 @@ class OfferDialog(QDialog):
             site_id=self.site_combo.currentData(),
             mode=self.mode_combo.currentData(),
             qr_selector=self.qr_edit.text().strip() if self.mode_combo.currentData() == "qr" else "",
+            qr_image=self._qr_image,
+            qr_image_enabled=self.qr_image_check.isChecked() and bool(self._qr_image),
         )
 
 
@@ -1522,7 +1644,7 @@ class AdminWindow(_SessionWindow):
 
         self.offer_table.setRowCount(len(offers))
         for r, o in enumerate(offers):
-            for c, v in enumerate([str(o.id), o.name, o.reward, "QRコード" if o.mode == "qr" else "ブラウザ", o.url]):
+            for c, v in enumerate([str(o.id), o.name, o.reward, ("QR画像（代替）" if o.qr_image_enabled else "QRコード" if o.mode == "qr" else "ブラウザ"), o.url]):
                 self.offer_table.setItem(r, c, QTableWidgetItem(v))
 
         self.user_table.setRowCount(len(users))
