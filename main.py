@@ -42,32 +42,31 @@ def load_offers_json(path: Path) -> list[Offer]:
 # ==========================================
 MASK_JS_TEMPLATE = r"""
 (function() {
-    const SELECTOR = %s;
-    const WAIT_MS = %d;  // これ以上待ってもボタンが出なければ「見つからない」とする
-    const LOGGED_OUT_SEL = %s;  // 未ログインのときだけある目印。見つかったらすぐ「未ログイン」とする
+    // 設定: selector（獲得ボタン）, waitMs（待ち時間）, loggedOutSel（未ログインの目印）,
+    //       mode（"redirect" か "qr"）, qrSel（QRコードのセレクタ。空なら押した後に出た画像から自動で探す）
+    const CFG = %s;
     const STYLE_ID = '__cutout_style';
     window.__cutoutState = 'waiting';
 
-    // クリーンアップ
-    const oldStyle = document.getElementById(STYLE_ID);
-    if (oldStyle) oldStyle.remove();
-    if (window.__cutoutTargets) {
-        window.__cutoutTargets.forEach(el => {
+    // ---- 前回の切り抜き・待機処理を片付ける ----
+    function clearTargets() {
+        (window.__cutoutTargets || []).forEach(el => {
             el.style.removeProperty('visibility');
             el.style.removeProperty('pointer-events');
+            el.removeAttribute('data-cutout-target');
         });
         window.__cutoutTargets = [];
     }
-
-    // 前回の待機処理が残っていれば止める
-    if (window.__cutoutObserver) {
-        window.__cutoutObserver.disconnect();
-        window.__cutoutObserver = null;
-    }
+    const oldStyle = document.getElementById(STYLE_ID);
+    if (oldStyle) oldStyle.remove();
+    clearTargets();
+    if (window.__cutoutObserver) { window.__cutoutObserver.disconnect(); window.__cutoutObserver = null; }
     clearTimeout(window.__cutoutTimer);
+    if (window.__qrObserver) { window.__qrObserver.disconnect(); window.__qrObserver = null; }
+    clearInterval(window.__qrTimer);
 
-    // すべての要素を非表示にし、クリックも透過させるCSS（ボタンを待っている間も全体を隠しておく）
-    function hideAll() {
+    // すべての要素を非表示にし、クリックも透過させる。切り抜く要素（とその中身）だけは表示する
+    function setStyle() {
         const old = document.getElementById(STYLE_ID);
         if (old) old.remove();
         const style = document.createElement('style');
@@ -75,45 +74,97 @@ MASK_JS_TEMPLATE = r"""
         style.innerHTML = `
             body * { visibility: hidden !important; pointer-events: none !important; }
             body { background: #f0f0f0 !important; }
+            [data-cutout-target], [data-cutout-target] * { visibility: visible !important; pointer-events: auto !important; }
         `;
         (document.head || document.documentElement).appendChild(style);
     }
 
-    function applyMask(target) {
-    // 1. すべての要素を非表示にし、クリックも透過させるCSS
-    const oldMask = document.getElementById(STYLE_ID);
-    if (oldMask) oldMask.remove();
-    const style = document.createElement('style');
-    style.id = STYLE_ID;
-    style.innerHTML = `
-        body * { visibility: hidden !important; pointer-events: none !important; }
-        body { background: #f0f0f0 !important; } /* 背景色（少しグレーにしてボタンを目立たせる） */
-    `;
-    document.head.appendChild(style);
-
-    // 2. 対象ボタンとその親要素だけを強制的に表示＆クリック可能にする
-    let el = target;
-    window.__cutoutTargets = [];
-    while (el && el.tagName !== 'BODY') {
-        el.style.setProperty('visibility', 'visible', 'important');
-        el.style.setProperty('pointer-events', 'auto', 'important');
-        window.__cutoutTargets.push(el);
-        el = el.parentElement;
-    }
-    
-    // 3. ボタンを画面中央へ
-    target.scrollIntoView({block: 'center', inline: 'center'});
-    window.__cutoutState = 'found';
+    function applyMask(target, state) {
+        setStyle();
+        clearTargets();
+        target.setAttribute('data-cutout-target', '');
+        // 対象とその親要素だけを強制的に表示＆クリック可能にする
+        let el = target;
+        while (el && el.tagName !== 'BODY') {
+            el.style.setProperty('visibility', 'visible', 'important');
+            el.style.setProperty('pointer-events', 'auto', 'important');
+            window.__cutoutTargets.push(el);
+            el = el.parentElement;
+        }
+        target.scrollIntoView({block: 'center', inline: 'center'});
+        window.__cutoutState = state;
     }
 
-    // ボタンが既にあればすぐ切り抜く。無ければ後から描画されるのを待つ
-    const found = document.querySelector(SELECTOR);
-    if (found) { applyMask(found); return; }
+    // ---- QRコード型: ボタンを押した後に出るQRコードだけを表示する ----
+    function box(el) { const r = el.getBoundingClientRect(); return r; }
+    function looksLikeQr(el) {
+        const r = box(el);
+        return r.width >= 80 && r.height >= 80 && Math.abs(r.width - r.height) <= r.width * 0.25;
+    }
+    function findQr(heuristic) {
+        if (CFG.qrSel) {
+            let q = null;
+            try { q = document.querySelector(CFG.qrSel); } catch (e) {}
+            if (q && box(q).width > 10 && box(q).height > 10) return q;
+            return null;
+        }
+        if (!heuristic) return null;
+        let best = null, bestScore = 0;
+        for (const el of document.querySelectorAll('canvas, svg, img')) {
+            if (el.hasAttribute('data-cutout-old')) continue;            // 押す前からあった画像は除く
+            if (el.parentElement && el.parentElement.closest('svg')) continue;
+            if (!looksLikeQr(el)) continue;
+            const cls = typeof el.className === 'string' ? el.className : (el.className.baseVal || '');
+            const hint = (el.id + ' ' + cls + ' ' + (el.alt || '') + ' ' + (el.src || '')).toLowerCase();
+            const r = box(el);
+            const score = r.width * r.height * (hint.includes('qr') ? 10 : 1);
+            if (score > bestScore) { best = el; bestScore = score; }
+        }
+        return best;
+    }
+    function watchQr(heuristic) {
+        const tryFind = () => {
+            const q = findQr(heuristic);
+            if (!q) return false;
+            if (window.__qrObserver) { window.__qrObserver.disconnect(); window.__qrObserver = null; }
+            clearInterval(window.__qrTimer);
+            applyMask(q, 'qr');
+            return true;
+        };
+        if (tryFind()) return;
+        const obs = new MutationObserver(tryFind);
+        obs.observe(document.documentElement, {childList: true, subtree: true, attributes: true,
+                                               attributeFilter: ['class', 'style', 'src', 'hidden']});
+        window.__qrObserver = obs;
+        let n = 0;
+        window.__qrTimer = setInterval(() => {   // canvas に後から描かれる場合などのために定期的にも探す
+            if (tryFind() || ++n > 120) { clearInterval(window.__qrTimer); }
+        }, 500);
+    }
 
-    hideAll();
+    function onButton(btn) {
+        applyMask(btn, 'found');
+        if (CFG.mode !== 'qr') return;
+        // 押す前から画面に出ている画像は QR の候補から外す（ロゴやアイコンを誤って選ばないため）
+        document.querySelectorAll('canvas, svg, img').forEach(e => {
+            const r = box(e);
+            if (r.width > 0 && r.height > 0) e.setAttribute('data-cutout-old', '');
+        });
+        if (CFG.qrSel) watchQr(false);
+        // ユーザーがボタンを押したら QR を探し始める（アプリはボタンを押さない）
+        btn.addEventListener('click', () => watchQr(true), {capture: true, once: true});
+    }
+
+    // ---- 獲得ボタンを探す ----
+    if (CFG.mode === 'qr' && CFG.qrSel && findQr(false)) { watchQr(false); return; }  // 既にQRの画面
+    const found = document.querySelector(CFG.selector);
+    if (found) { onButton(found); return; }
+
+    setStyle();  // ボタンを待っている間も全体を隠しておく
+    if (CFG.mode === 'qr' && CFG.qrSel) watchQr(false);
     function loggedOut() {
         let marker = null;
-        try { marker = LOGGED_OUT_SEL ? document.querySelector(LOGGED_OUT_SEL) : null; } catch (e) {}
+        try { marker = CFG.loggedOutSel ? document.querySelector(CFG.loggedOutSel) : null; } catch (e) {}
         if (marker) {
             observer.disconnect();
             window.__cutoutObserver = null;
@@ -124,12 +175,13 @@ MASK_JS_TEMPLATE = r"""
         return false;
     }
     const observer = new MutationObserver(() => {
-        const t = document.querySelector(SELECTOR);
+        if (window.__cutoutState === 'qr') { observer.disconnect(); return; }
+        const t = document.querySelector(CFG.selector);
         if (t) {
             observer.disconnect();
             window.__cutoutObserver = null;
             clearTimeout(window.__cutoutTimer);
-            applyMask(t);
+            onButton(t);
         } else {
             loggedOut();
         }
@@ -139,8 +191,8 @@ MASK_JS_TEMPLATE = r"""
     window.__cutoutTimer = setTimeout(() => {
         observer.disconnect();
         window.__cutoutObserver = null;
-        window.__cutoutState = 'notfound';  // ページは隠したまま。アプリ側で案内を出す
-    }, WAIT_MS);
+        if (window.__cutoutState === 'waiting') window.__cutoutState = 'notfound';  // ページは隠したまま
+    }, CFG.waitMs);
     loggedOut();
 })();
 """
@@ -152,6 +204,8 @@ UNMASK_JS = """
         window.__cutoutObserver = null;
     }
     clearTimeout(window.__cutoutTimer);
+    if (window.__qrObserver) { window.__qrObserver.disconnect(); window.__qrObserver = null; }
+    clearInterval(window.__qrTimer);
     const style = document.getElementById('__cutout_style');
     if (style) style.remove();
     window.__cutoutState = 'off';
@@ -159,6 +213,7 @@ UNMASK_JS = """
         window.__cutoutTargets.forEach(el => {
             el.style.removeProperty('visibility');
             el.style.removeProperty('pointer-events');
+            el.removeAttribute('data-cutout-target');
         });
         window.__cutoutTargets = [];
     }
@@ -294,7 +349,7 @@ class DetailWebView(QWidget):
     - それでも見つからなければ state_changed("notfound") を出す。show_full_page() で手動ログイン用に全体を見せられる
     獲得ボタン自体は押さない（押すのはユーザー）。
     """
-    state_changed = Signal(str)  # "loading" / "found" / "notfound" / "logging_in" / "login_failed" / "fullpage"
+    state_changed = Signal(str)  # "loading" / "found" / "qr" / "notfound" / "logging_in" / "login_failed" / "fullpage"
     POLL_MS = 300
     LOGIN_FIELD_WAIT_MS = 10000   # ログイン画面の入力欄が出るのを待つ時間
     LOGIN_SUBMIT_WAIT_MS = 15000  # 送信後の画面移動を待つ時間（移動しないサイト向け）
@@ -360,7 +415,7 @@ class DetailWebView(QWidget):
 
     def _update_blind(self, state: str):
         """切り抜きが終わるまで（found）と、ボタンが出なかったときはページを目隠しする"""
-        if state in ("found", "fullpage"):
+        if state in ("found", "fullpage", "qr"):
             self.blind.hide()
             return
         self.blind_label.setText(self._BLIND_TEXT.get(state, "獲得ボタンを準備しています…"))
@@ -430,19 +485,30 @@ class DetailWebView(QWidget):
         if self.full_page or not self.current_selector:
             return
         if ok:
-            logged_out = self.current_offer.logged_out_selector if self.current_offer else ""
-            js = MASK_JS_TEMPLATE % (json.dumps(self.current_selector), self.wait_ms, json.dumps(logged_out))
+            o = self.current_offer
+            cfg = {"selector": self.current_selector, "waitMs": self.wait_ms,
+                   "loggedOutSel": o.logged_out_selector if o else "",
+                   "mode": o.mode if o else "redirect", "qrSel": o.qr_selector if o else ""}
+            js = MASK_JS_TEMPLATE % json.dumps(cfg)
             self.page.runJavaScript(js)
             self._poll.start()
         else:
             self._not_found()
 
     def _check_state(self):
+        if not shiboken6.isValid(self.page):  # 画面を閉じた後
+            self._poll.stop()
+            return
+
         def got(state):
             if self.full_page or self._login_phase:
                 return
-            if state == "found":
+            if state == "qr":
                 self._poll.stop()
+                self._set_state("qr")
+            elif state == "found":
+                if not (self.current_offer and self.current_offer.mode == "qr"):
+                    self._poll.stop()  # QRコード型はボタンが押されてQRが出るまで見張り続ける
                 self._set_state("found")
             elif state == "notfound":
                 self._poll.stop()
@@ -757,6 +823,9 @@ class OfferDetailPanel(QWidget):
                      "獲得ボタンが見つかりませんでした。ログインしていない可能性があります"
                      "（ログインしていても出ない場合は、案件の設定を管理者に確認してください）。",
                      "ログインする"),
+        "qr": ("color: #1f6e3a; background: #e9f7ee; padding: 6px; border-radius: 4px;",
+               "スマホのカメラで下のQRコードを読み取ってください。アプリのダウンロードと条件の達成後にポイントが付きます。",
+               "最初に戻る"),
         "logging_in": ("color: #1f4e79; background: #e8f1fb; padding: 6px; border-radius: 4px;",
                        "自動でログインしています…", ""),
         "login_failed": ("color: #a04000; background: #fff4e5; padding: 6px; border-radius: 4px;",
@@ -770,6 +839,9 @@ class OfferDetailPanel(QWidget):
 
     def _on_state(self, state: str):
         style, text, button = self._MESSAGES.get(state, self._MESSAGES["loading"])
+        offer = self.web.current_offer
+        if state == "found" and offer is not None and offer.mode == "qr":
+            text = "下のボタンを押すとQRコードが表示されます。スマホで読み取ってください。"
         if state == "notfound" and self.web.notfound_reason:
             text = "獲得ボタンが見つからないため、未ログインと判断しました。" + self.web.notfound_reason
         self.status_label.setStyleSheet(style)
@@ -778,7 +850,7 @@ class OfferDetailPanel(QWidget):
         self.status_button.setVisible(bool(button))
 
     def _on_status_button(self):
-        if self.web.state == "fullpage":
+        if self.web.state in ("fullpage", "qr"):
             self.web.reload_offer()
         else:
             self.web.show_full_page()
@@ -904,6 +976,18 @@ class OfferDialog(QDialog):
             if offer and offer.site_id == site.id:
                 self.site_combo.setCurrentIndex(self.site_combo.count() - 1)
         form.addRow("ポイントサイト（自動ログイン）:", self.site_combo)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("ブラウザで開く（ボタンを押すと標準ブラウザへ）", "redirect")
+        self.mode_combo.addItem("QRコード（ボタンを押すと出るQRをスマホで読む。例: Freecash）", "qr")
+        if offer and offer.mode == "qr":
+            self.mode_combo.setCurrentIndex(1)
+        self.qr_edit = QLineEdit(offer.qr_selector if offer else "")
+        self.qr_edit.setPlaceholderText("空欄なら、ボタンを押した後に出た四角い画像を自動で探します")
+        self.mode_combo.currentIndexChanged.connect(
+            lambda _: self.qr_edit.setEnabled(self.mode_combo.currentData() == "qr"))
+        self.qr_edit.setEnabled(self.mode_combo.currentData() == "qr")
+        form.addRow("案件の種類:", self.mode_combo)
+        form.addRow("QRコードのセレクタ:", self.qr_edit)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._check)
         buttons.rejected.connect(self.reject)
@@ -926,6 +1010,8 @@ class OfferDialog(QDialog):
             url=self.url_edit.text().strip(),
             selector=self.selector_edit.text().strip(),
             site_id=self.site_combo.currentData(),
+            mode=self.mode_combo.currentData(),
+            qr_selector=self.qr_edit.text().strip() if self.mode_combo.currentData() == "qr" else "",
         )
 
 
@@ -1161,7 +1247,7 @@ class AdminWindow(_SessionWindow):
         lay.addLayout(self._buttons(
             ("＋ 案件を追加", self.add_offer), ("編集", self.edit_offer), ("削除", self.delete_offer),
             ("プレビュー", self.preview_offer), ("offers.json から取り込み", self.import_offers)))
-        self.offer_table = _table(["ID", "案件名", "報酬", "URL"])
+        self.offer_table = _table(["ID", "案件名", "報酬", "種類", "URL"])
         self.offer_table.doubleClicked.connect(self.edit_offer)
         lay.addWidget(self.offer_table)
         return w
@@ -1226,7 +1312,7 @@ class AdminWindow(_SessionWindow):
 
         self.offer_table.setRowCount(len(offers))
         for r, o in enumerate(offers):
-            for c, v in enumerate([str(o.id), o.name, o.reward, o.url]):
+            for c, v in enumerate([str(o.id), o.name, o.reward, "QRコード" if o.mode == "qr" else "ブラウザ", o.url]):
                 self.offer_table.setItem(r, c, QTableWidgetItem(v))
 
         self.user_table.setRowCount(len(users))

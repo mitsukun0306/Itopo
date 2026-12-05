@@ -21,6 +21,8 @@ class Offer:
     description: str = ""
     conditions: str = ""
     site_id: int | None = None  # どのポイントサイトの案件か（自動ログインに使う）
+    mode: str = "redirect"  # "redirect"（標準ブラウザで開く） / "qr"（押すと出るQRコードをスマホで読む）
+    qr_selector: str = ""  # QRコード型で、QRコードの要素のセレクタ（空なら自動で探す）
     logged_out_selector: str = ""  # サイトの「未ログインの目印」（サーバーが付ける。保存はしない）
     id: int | None = None
 

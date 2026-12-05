@@ -43,6 +43,8 @@ class OfferIn(BaseModel):
     url: str = Field(min_length=1)
     selector: str = Field(min_length=1)
     site_id: int | None = None
+    mode: str = Field(default="redirect", pattern="^(redirect|qr)$")
+    qr_selector: str = ""
 
 
 class SiteIn(BaseModel):
@@ -85,7 +87,7 @@ def _user_out(row) -> dict:
 def _offer_out(row) -> dict:
     return {"id": row.id, "name": row.name, "reward": row.reward, "description": row.description,
             "conditions": row.conditions, "url": row.url, "selector": row.selector,
-            "site_id": row.site_id,
+            "site_id": row.site_id, "mode": row.mode, "qr_selector": row.qr_selector,
             # 未ログインの目印（アプリが案件ページで使う）。サイト未設定なら空
             "logged_out_selector": getattr(row, "logged_out_selector", None) or ""}
 

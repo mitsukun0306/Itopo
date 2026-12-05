@@ -340,3 +340,11 @@ def test_migration_adds_site_id_to_old_offers_table(tmp_path):
     with e.connect() as conn:
         assert conn.execute(db.offers.select()).first().site_id is None
         assert conn.execute(db.sites.select()).first().logged_out_selector == ""
+
+
+def test_qr_mode_offer(client, admin):
+    o = make_offer(client, admin, mode="qr", qr_selector="#qr")
+    assert o["mode"] == "qr" and o["qr_selector"] == "#qr"
+    assert make_offer(client, admin)["mode"] == "redirect"  # 省略時は従来の「ブラウザで開く」
+    r = client.post("/api/admin/offers", headers=admin, json={**OFFER, "mode": "other"})
+    assert r.status_code == 422

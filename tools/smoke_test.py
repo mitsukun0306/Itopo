@@ -100,6 +100,9 @@ seed.set_credential(site.id, taro.id, "taro@example.jp", "point-pass")
 test_offers.append(seed.create_offer(main.Offer(
     name="テスト6: ログインが必要な案件", url="http://site.localhost:8765/members.html",
     selector="#get-btn", site_id=site.id)))
+# テスト8: QRコード型（QRのセレクタは空にして自動で探させる）
+test_offers.append(seed.create_offer(main.Offer(
+    name="テスト8: QRコード型の案件", url="http://site.localhost:8765/qr.html", selector="#get-btn", mode="qr")))
 seed.set_assignments(taro.id, [o.id for o in test_offers])
 
 app = QApplication(sys.argv)
@@ -128,7 +131,7 @@ admin_client.login("admin", "adminpass1")
 admin_win = main.AdminWindow(admin_client)
 check("管理者画面: 案件・ユーザー・割り振り・ポイントサイトのタブがある",
       [admin_win.tabs.tabText(i) for i in range(admin_win.tabs.count())] == ["案件", "ユーザー", "割り振り", "ポイントサイト"])
-check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 7,
+check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 8,
       str(admin_win.offer_table.rowCount()))
 admin_win.close()
 
@@ -357,6 +360,68 @@ def _():
 def _():
     wait_state(at("/members.html"),
                lambda s: check("テスト7: ボタンを押した後は案件ページ（切り抜き）に戻る", at("/members.html")(s), str(s)))
+
+
+# --- テスト8: QRコード型。ボタンだけ表示 → ユーザーが押したら出るQRコードだけを表示する ---
+QR_STATE_JS = """JSON.stringify((function(){
+  function vis(sel){ var e = document.querySelector(sel); return e ? getComputedStyle(e).visibility : null; }
+  return {button: vis('#get-btn'), label: vis('#get-btn .label'), logo: vis('img.logo'),
+          noise: vis('.noise'), modal_text: vis('#modal .noise'), qr: vis('#qr-code'), qr_rect: vis('#qr-code rect')};
+})())"""
+
+
+def wait_qr_state(cond, cb, waited=0):
+    def done(r):
+        try:
+            st = json.loads(r) if r else {}
+        except ValueError:
+            st = {}
+        if cond(st) or waited >= TIMEOUT_MS:
+            cb(st)
+            run_next()
+        else:
+            QTimer.singleShot(POLL_MS, lambda: wait_qr_state(cond, cb, waited + POLL_MS))
+    dv.page.runJavaScript(QR_STATE_JS, 0, done)
+
+
+@step
+def _():
+    opened.clear()
+    win.show_offer(offers[6])
+    wait_until(lambda: dv.state == "found",
+               lambda: check("テスト8: QR型でもまずボタンだけが切り抜かれる", dv.state == "found", dv.state))
+
+@step
+def _():
+    def cb(st):
+        check("テスト8: ボタンの文字（中の要素）も表示される", st.get("label") == "visible", str(st))
+        check("テスト8: 押す前は他の画像や文章は隠れている",
+              st.get("logo") == "hidden" and st.get("noise") == "hidden", str(st))
+        check("テスト8: 「ボタンを押すとQRコード」の案内が出る", "QRコード" in win.detail.status_label.text(),
+              win.detail.status_label.text())
+    wait_qr_state(lambda st: st.get("label") == "visible", cb)
+
+@step
+def _():
+    click()  # ユーザーが「プレイして稼ぐ」を押す（アプリ本体は押さない）
+    def cb():
+        check("テスト8: 押すとQRコードの表示に切り替わる", dv.state == "qr", dv.state)
+    wait_until(lambda: dv.state == "qr", cb)
+
+@step
+def _():
+    def cb(st):
+        check("テスト8: QRコードだけが表示される（ボタン・説明文・ロゴは隠れる）",
+              st.get("qr") == "visible" and st.get("qr_rect") == "visible" and st.get("button") == "hidden"
+              and st.get("modal_text") == "hidden" and st.get("logo") == "hidden", str(st))
+        check("テスト8: 標準ブラウザは開かない", not opened, str(opened))
+    wait_qr_state(lambda st: st.get("qr") == "visible", cb)
+
+@step
+def _():
+    win.detail.status_button.click()  # 「最初に戻る」
+    wait_until(lambda: dv.state == "found",
+               lambda: check("テスト8: 「最初に戻る」でボタンの画面に戻る", dv.state == "found", dv.state))
 
 
 def finish():

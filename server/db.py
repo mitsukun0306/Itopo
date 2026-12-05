@@ -35,6 +35,9 @@ offers = Table(
     Column("url", Text, nullable=False),
     Column("selector", Text, nullable=False),
     Column("site_id", Integer, ForeignKey("sites.id", ondelete="SET NULL"), nullable=True),
+    # 案件の種類: "redirect"（ボタンを押すと標準ブラウザで開く） / "qr"（ボタンを押すと出るQRコードをスマホで読む）
+    Column("mode", String(16), nullable=False, default="redirect", server_default="redirect"),
+    Column("qr_selector", Text, nullable=False, default="", server_default=""),  # 空なら自動で探す
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
 )
 
@@ -117,6 +120,12 @@ def _migrate(engine):
     if "site_id" not in cols:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE offers ADD COLUMN site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL"))
+    cols = {c["name"] for c in inspect(engine).get_columns("offers")}
+    with engine.begin() as conn:
+        if "mode" not in cols:
+            conn.execute(text("ALTER TABLE offers ADD COLUMN mode VARCHAR(16) NOT NULL DEFAULT 'redirect'"))
+        if "qr_selector" not in cols:
+            conn.execute(text("ALTER TABLE offers ADD COLUMN qr_selector TEXT NOT NULL DEFAULT ''"))
     cols = {c["name"] for c in inspect(engine).get_columns("sites")}
     if "logged_out_selector" not in cols:
         with engine.begin() as conn:
