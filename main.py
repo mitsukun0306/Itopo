@@ -808,8 +808,9 @@ class AdminWindow(_SessionWindow):
         if dlg.password_edit.text():
             changes["password"] = dlg.password_edit.text()
         if self.api(self.client.update_user, user.id, **changes):
-            if user.id == self.client.user.id and (changes["role"] != "admin" or not changes["active"]):
-                QMessageBox.information(self, "ログアウト", "自分の権限を変更したため、ログアウトします。")
+            if user.id == self.client.user.id and (
+                    changes["role"] != "admin" or not changes["active"] or "password" in changes):
+                QMessageBox.information(self, "ログアウト", "自分のアカウントを変更したため、ログアウトします。もう一度ログインしてください。")
                 self.logout()
                 return
             self.reload()
