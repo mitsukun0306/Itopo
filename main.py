@@ -13,7 +13,7 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEventLoop, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QEventLoop, QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -43,7 +43,9 @@ def load_offers_json(path: Path) -> list[Offer]:
 MASK_JS_TEMPLATE = r"""
 (function() {
     const SELECTOR = %s;
+    const WAIT_MS = %d;  // これ以上待ってもボタンが出なければ「見つからない」とする
     const STYLE_ID = '__cutout_style';
+    window.__cutoutState = 'waiting';
 
     // クリーンアップ
     const oldStyle = document.getElementById(STYLE_ID);
@@ -63,8 +65,23 @@ MASK_JS_TEMPLATE = r"""
     }
     clearTimeout(window.__cutoutTimer);
 
+    // すべての要素を非表示にし、クリックも透過させるCSS（ボタンを待っている間も全体を隠しておく）
+    function hideAll() {
+        const old = document.getElementById(STYLE_ID);
+        if (old) old.remove();
+        const style = document.createElement('style');
+        style.id = STYLE_ID;
+        style.innerHTML = `
+            body * { visibility: hidden !important; pointer-events: none !important; }
+            body { background: #f0f0f0 !important; }
+        `;
+        (document.head || document.documentElement).appendChild(style);
+    }
+
     function applyMask(target) {
     // 1. すべての要素を非表示にし、クリックも透過させるCSS
+    const oldMask = document.getElementById(STYLE_ID);
+    if (oldMask) oldMask.remove();
     const style = document.createElement('style');
     style.id = STYLE_ID;
     style.innerHTML = `
@@ -85,13 +102,14 @@ MASK_JS_TEMPLATE = r"""
     
     // 3. ボタンを画面中央へ
     target.scrollIntoView({block: 'center', inline: 'center'});
+    window.__cutoutState = 'found';
     }
 
     // ボタンが既にあればすぐ切り抜く。無ければ後から描画されるのを待つ
     const found = document.querySelector(SELECTOR);
     if (found) { applyMask(found); return; }
 
-    const WAIT_MS = 15000;  // これ以上待っても出なければ諦める
+    hideAll();
     const observer = new MutationObserver(() => {
         const t = document.querySelector(SELECTOR);
         if (t) {
@@ -106,6 +124,7 @@ MASK_JS_TEMPLATE = r"""
     window.__cutoutTimer = setTimeout(() => {
         observer.disconnect();
         window.__cutoutObserver = null;
+        window.__cutoutState = 'notfound';  // ページは隠したまま。アプリ側で案内を出す
     }, WAIT_MS);
 })();
 """
@@ -119,6 +138,7 @@ UNMASK_JS = """
     clearTimeout(window.__cutoutTimer);
     const style = document.getElementById('__cutout_style');
     if (style) style.remove();
+    window.__cutoutState = 'off';
     if (window.__cutoutTargets) {
         window.__cutoutTargets.forEach(el => {
             el.style.removeProperty('visibility');
@@ -187,30 +207,79 @@ class _PopupPage(QWebEnginePage):
 # Webビューア（詳細画面）
 # ==========================================
 class DetailWebView(QWidget):
+    """案件ページを読み込み、獲得ボタンだけを切り抜いて見せる WebView。
+
+    ボタンが一定時間見つからないとき（ポイントサイトに未ログインなど）は、ページを隠したまま
+    state_changed("notfound") を出す。show_full_page() でログイン用にページ全体を見せられる。
+    """
+    state_changed = Signal(str)  # "loading" / "found" / "notfound" / "fullpage"
+    POLL_MS = 300
+
     def __init__(self, profile, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        
+
         self.view = QWebEngineView()
         # カスタムページをセット
         self.page = ExternalBrowserPage(profile, self.view)
         self.view.setPage(self.page)
         layout.addWidget(self.view)
-        
+
+        self.wait_ms = 15000  # ボタンが後から出るのを待つ時間
+        self.current_offer: Offer | None = None
         self.current_selector = ""
+        self.state = ""
+        self.full_page = False  # ログイン用に全体表示中か
+        self._poll = QTimer(self)
+        self._poll.setInterval(self.POLL_MS)
+        self._poll.timeout.connect(self._check_state)
+        self.view.loadStarted.connect(lambda: self._set_state("fullpage" if self.full_page else "loading"))
         self.view.loadFinished.connect(self._on_load_finished)
 
+    def _set_state(self, state: str):
+        if state != self.state:
+            self.state = state
+            self.state_changed.emit(state)
+
     def load_offer(self, offer: Offer):
+        self.current_offer = offer
         self.current_selector = offer.selector
+        self.full_page = False
         # 前の案件のURLが残っていても影響しないよう、新しい案件URLから直接決める
         self.page.initial_domain = registrable_domain(QUrl(offer.url).host())
+        self._set_state("loading")
         self.view.load(QUrl(offer.url))
 
+    def show_full_page(self):
+        """ポイントサイトにログインするため、切り抜きをやめてページ全体を見せる"""
+        self.full_page = True
+        self._poll.stop()
+        self.page.runJavaScript(UNMASK_JS)
+        self._set_state("fullpage")
+
+    def reload_offer(self):
+        if self.current_offer is not None:
+            self.load_offer(self.current_offer)
+
     def _on_load_finished(self, ok):
-        if ok and self.current_selector:
-            js = MASK_JS_TEMPLATE % json.dumps(self.current_selector)
+        if self.full_page or not self.current_selector:
+            return
+        if ok:
+            js = MASK_JS_TEMPLATE % (json.dumps(self.current_selector), self.wait_ms)
             self.page.runJavaScript(js)
+            self._poll.start()
+        else:
+            self._set_state("notfound")
+
+    def _check_state(self):
+        def got(state):
+            if self.full_page:
+                return
+            if state in ("found", "notfound"):
+                self._set_state(state)
+                self._poll.stop()
+        self.page.runJavaScript("window.__cutoutState || ''", 0, got)
 
 
 # ==========================================
@@ -428,13 +497,47 @@ class OfferDetailPanel(QWidget):
             c.addWidget(w)
         lay.addWidget(card)
 
-        hint = QLabel("下のボタンを押すと、いつものブラウザ（Chrome や Edge など）で広告主のページが開きます。")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #666; margin-top: 8px;")
-        lay.addWidget(hint)
+        # 獲得ボタンの状態に応じた案内（見つからないときはログイン用の操作も出す）
+        status = QHBoxLayout()
+        status.setContentsMargins(0, 8, 0, 0)
+        self.status_label = QLabel()
+        self.status_label.setWordWrap(True)
+        self.status_button = QPushButton()
+        self.status_button.clicked.connect(self._on_status_button)
+        status.addWidget(self.status_label, 1)
+        status.addWidget(self.status_button)
+        lay.addLayout(status)
 
         self.web = DetailWebView(profile)
+        self.web.state_changed.connect(self._on_state)
         lay.addWidget(self.web, 1)
+        self._on_state("loading")
+
+    _MESSAGES = {
+        "loading": ("color: #666;", "読み込み中です…", ""),
+        "found": ("color: #666;",
+                  "下のボタンを押すと、いつものブラウザ（Chrome や Edge など）で広告主のページが開きます。", ""),
+        "notfound": ("color: #a04000; background: #fff4e5; padding: 6px; border-radius: 4px;",
+                     "獲得ボタンが見つかりませんでした。ポイントサイトにログインしていない可能性があります"
+                     "（ログインしていても出ない場合は、案件の設定を管理者に確認してください）。",
+                     "ポイントサイトにログインする"),
+        "fullpage": ("color: #1f4e79; background: #e8f1fb; padding: 6px; border-radius: 4px;",
+                     "ページ全体を表示しています。ポイントサイトにログインしたら「案件ページに戻る」を押してください。",
+                     "案件ページに戻る"),
+    }
+
+    def _on_state(self, state: str):
+        style, text, button = self._MESSAGES.get(state, self._MESSAGES["loading"])
+        self.status_label.setStyleSheet(style)
+        self.status_label.setText(text)
+        self.status_button.setText(button)
+        self.status_button.setVisible(bool(button))
+
+    def _on_status_button(self):
+        if self.web.state == "fullpage":
+            self.web.reload_offer()
+        else:
+            self.web.show_full_page()
 
     def show_offer(self, offer: Offer):
         self.name_label.setText(offer.name)

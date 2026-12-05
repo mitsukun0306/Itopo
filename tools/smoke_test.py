@@ -114,7 +114,7 @@ admin_client.login("admin", "adminpass1")
 admin_win = main.AdminWindow(admin_client)
 check("管理者画面: 案件・ユーザー・割り振りのタブがある",
       [admin_win.tabs.tabText(i) for i in range(admin_win.tabs.count())] == ["案件", "ユーザー", "割り振り"])
-check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 5,
+check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 6,
       str(admin_win.offer_table.rowCount()))
 admin_win.close()
 
@@ -260,6 +260,44 @@ def _():
 @step
 def _():
     wait_state(at("/blank.html"), lambda s: check("テスト2: アプリの画面が壊れない", at("/blank.html")(s), str(s)))
+
+
+# --- テスト5: ボタンが見つからない（未ログイン）ときは隠したまま案内し、ログイン用に全体表示できる ---
+def wait_until(cond, cb, waited=0):
+    if cond() or waited >= TIMEOUT_MS:
+        cb()
+        run_next()
+    else:
+        QTimer.singleShot(POLL_MS, lambda: wait_until(cond, cb, waited + POLL_MS))
+
+
+@step
+def _():
+    dv.wait_ms = 2000  # テストを早く終えるため待ち時間を短くする
+    win.show_offer(offers[4])
+    def cb():
+        check("テスト5: ボタンが無いと「ログインする」案内が出る",
+              dv.state == "notfound" and win.detail.status_button.isVisible(), dv.state)
+    wait_until(lambda: dv.state == "notfound", cb)
+
+@step
+def _():
+    wait_state(lambda s: s.get("noise") == "hidden",
+               lambda s: check("テスト5: 見つからない間もページは隠れたまま", s.get("noise") == "hidden", str(s)))
+
+@step
+def _():
+    win.detail.status_button.click()  # 「ポイントサイトにログインする」
+    wait_state(lambda s: s.get("noise") == "visible",
+               lambda s: check("テスト5: ログイン用にページ全体を表示できる",
+                               s.get("noise") == "visible" and dv.state == "fullpage", f"{s} {dv.state}"))
+
+@step
+def _():
+    win.detail.status_button.click()  # 「案件ページに戻る」
+    def cb():
+        check("テスト5: 「案件ページに戻る」で再び切り抜きモードになる", dv.state == "notfound", dv.state)
+    wait_until(lambda: dv.state == "notfound", cb)
 
 
 def finish():

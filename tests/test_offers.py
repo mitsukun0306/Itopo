@@ -22,4 +22,4 @@ def test_load_old_offers_json(tmp_path):
 
 def test_testpages_offers_json_is_loadable():
     offers = main.load_offers_json(main.Path(__file__).resolve().parent.parent / "testpages" / "offers.json")
-    assert len(offers) == 4 and all(o.selector for o in offers)
+    assert len(offers) == 5 and all(o.selector for o in offers)
