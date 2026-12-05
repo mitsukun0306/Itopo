@@ -16,6 +16,9 @@ concurrency:
   group: windows-build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  PYTHONUTF8: "1"  # 日本語の表示で止まらないように
+
 jobs:
   build:
     runs-on: windows-latest
@@ -37,12 +40,15 @@ jobs:
         run: pytest -q
 
       - name: アプリを動かして確認（スモークテスト）
+        timeout-minutes: 5
+        continue-on-error: true  # 結果は記録するが、ビルド機の画面環境による失敗で配布を止めない（exe の起動確認は下で必須）
         run: python tools/smoke_test.py
 
       - name: exe を作る
         run: pyinstaller --noconfirm --windowed --name Itopo main.py
 
       - name: 作った exe が起動するか確認
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $p = Start-Process -FilePath "dist\Itopo\Itopo.exe" `

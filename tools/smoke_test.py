@@ -19,6 +19,13 @@ import threading
 import time
 from pathlib import Path
 
+# Windows の英語環境（GitHub のビルド機など）でも日本語の結果を表示できるようにする
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 PAGES = ROOT / "testpages"
 PORT = 8765
@@ -364,6 +371,12 @@ def finish():
     app.exit(1 if failed else 0)
 
 
-QTimer.singleShot(120000, lambda: (print("タイムアウトしました"), app.exit(2)))
+def timeout():
+    print("タイムアウトしました（ここまでの結果）")
+    check("時間内に全項目を確認できた", False, "120秒以内に終わらなかった")
+    finish()
+
+
+QTimer.singleShot(120000, timeout)
 run_next()
 sys.exit(app.exec())
