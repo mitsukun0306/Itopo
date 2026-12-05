@@ -311,17 +311,23 @@ def _():
 
 # --- テスト6: 未ログインなら登録済みの情報で自動ログインし、案件ページに戻って切り抜く ---
 states: list[str] = []
+blind_seen: list[tuple[str, bool]] = []
 dv.state_changed.connect(states.append)
+dv.state_changed.connect(lambda st: blind_seen.append((st, dv.blind.isVisible())))
 
 @step
 def _():
     opened.clear()
     states.clear()
+    blind_seen.clear()
     dv.wait_ms = 60000  # 「未ログインの目印」があれば待たずにすぐ判断できること
     win.show_offer(offers[5])
     def cb():
         check("テスト6: 未ログインならログイン画面で自動ログインする", "logging_in" in states, str(states))
         check("テスト6: ログイン後に案件ページへ戻ってボタンが出る", dv.state == "found", str(states))
+        check("テスト6: ボタンが出るまでは目隠しで遷移が見えない",
+              all(v for st, v in blind_seen if st != "found") and blind_seen[-1] == ("found", False),
+              str(blind_seen))
     wait_until(lambda: dv.state in ("found", "login_failed", "notfound"), cb)
 
 @step

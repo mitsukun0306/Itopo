@@ -18,7 +18,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
+    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -310,6 +310,23 @@ class DetailWebView(QWidget):
         self.view.setPage(self.page)
         layout.addWidget(self.view)
 
+        # ボタンが切り抜けるまでページの上に重ねる目隠し（読み込みやログインの様子を見せない）
+        self.blind = QFrame(self)
+        self.blind.setObjectName("blind")
+        self.blind.setStyleSheet("#blind { background: #f0f0f0; } #blind QLabel { color: #444; font-size: 15px; }")
+        blind_lay = QVBoxLayout(self.blind)
+        blind_lay.addStretch()
+        self.blind_label = QLabel(alignment=Qt.AlignCenter)
+        self.blind_label.setWordWrap(True)
+        blind_lay.addWidget(self.blind_label)
+        self.blind_progress = QProgressBar()
+        self.blind_progress.setRange(0, 0)  # 終わりの分からない処理用の動き続けるバー
+        self.blind_progress.setTextVisible(False)
+        self.blind_progress.setFixedWidth(280)
+        blind_lay.addWidget(self.blind_progress, 0, Qt.AlignCenter)
+        blind_lay.addStretch()
+        self._update_blind("")
+
         self.wait_ms = 15000  # ボタンが後から出るのを待つ時間
         self.login_provider = None  # offer -> 自動ログイン情報 dict か None
         self.current_offer: Offer | None = None
@@ -335,9 +352,31 @@ class DetailWebView(QWidget):
         self.view.loadStarted.connect(self._on_load_started)
         self.view.loadFinished.connect(self._on_load_finished)
 
+    _BLIND_TEXT = {
+        "logging_in": "ポイントサイトに自動でログインしています…",
+        "notfound": "獲得ボタンを表示できませんでした",
+        "login_failed": "獲得ボタンを表示できませんでした",
+    }
+
+    def _update_blind(self, state: str):
+        """切り抜きが終わるまで（found）と、ボタンが出なかったときはページを目隠しする"""
+        if state in ("found", "fullpage"):
+            self.blind.hide()
+            return
+        self.blind_label.setText(self._BLIND_TEXT.get(state, "獲得ボタンを準備しています…"))
+        self.blind_progress.setVisible(state not in ("notfound", "login_failed"))
+        self.blind.setGeometry(self.view.geometry())
+        self.blind.show()
+        self.blind.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.blind.setGeometry(self.view.geometry())
+
     def _set_state(self, state: str):
         if state != self.state:
             self.state = state
+            self._update_blind(state)
             self.state_changed.emit(state)
 
     def load_offer(self, offer: Offer):
