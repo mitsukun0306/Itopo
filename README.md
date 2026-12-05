@@ -6,7 +6,7 @@ PySide6 製のデスクトップアプリです。案件ページの獲得ボタ
 
 ```powershell
 cd Itopo
-python -m venv .venv
+py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
 ```
@@ -31,7 +31,7 @@ python main.py
 pytest
 ```
 
-### 2. アプリを動かして自動確認（約20秒）
+### 2. アプリを動かして自動確認（約20〜60秒）
 
 アプリが実際に起動し、`testpages/` のテストページで以下を自動で確かめます。最後に `8/8 件成功` と出れば OK です。
 

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage
+import shiboken6
 
 # ==========================================
 # データモデル
@@ -303,6 +304,13 @@ class MainWindow(QMainWindow):
                 self.refresh_list()
             else:
                 QMessageBox.warning(self, "エラー", "すべての項目を入力してください。")
+
+    def closeEvent(self, event):
+        # プロファイルより先に WebView（とページ）を破棄する。
+        # 逆順だと終了時に "Release of profile requested but WebEnginePage still not deleted" と警告が出る
+        if shiboken6.isValid(self.detail_view.view):
+            shiboken6.delete(self.detail_view.view)
+        super().closeEvent(event)
 
     def on_item_clicked(self, item: QListWidgetItem):
         offer = item.data(Qt.UserRole)
