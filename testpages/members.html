@@ -9,7 +9,8 @@ if (document.cookie.split("; ").includes("loggedin=1")) {
   document.getElementById("slot").innerHTML =
     "<a id=\"get-btn\" href=\"/go.html\" target=\"_blank\">ポイント獲得（外部へ）</a>";
 } else {
-  document.getElementById("slot").innerHTML = "<p>既に会員の方は<a href=\"/login.html\">こちらからログイン</a></p>";
+  // 未ログインだと案件ページではなくトップページへ転送されるサイトの再現
+  location.replace("/toppage.html");
 }
 </script>
 </body></html>

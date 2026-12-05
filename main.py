@@ -155,35 +155,49 @@ MASK_JS_TEMPLATE = r"""
         btn.addEventListener('click', () => watchQr(true), {capture: true, once: true});
     }
 
+    // ---- 未ログインの目印（ログインリンクなど）。ボタンより優先して判断する ----
+    function hasLoggedOutMarker() {
+        try { return !!(CFG.loggedOutSel && document.querySelector(CFG.loggedOutSel)); } catch (e) { return false; }
+    }
+    function markLoggedOut() {
+        if (window.__cutoutObserver) { window.__cutoutObserver.disconnect(); window.__cutoutObserver = null; }
+        clearTimeout(window.__cutoutTimer);
+        if (window.__qrObserver) { window.__qrObserver.disconnect(); window.__qrObserver = null; }
+        clearInterval(window.__qrTimer);
+        clearTargets();
+        setStyle();   // ボタンが見えていても隠す
+        window.__cutoutState = 'notfound';
+    }
+    // ボタンを切り抜いた後でも、目印が後から出てきたら未ログインとする（未ログインでもボタンが出るサイト向け）
+    function watchMarkerAfterFound() {
+        if (!CFG.loggedOutSel) return;
+        const obs = new MutationObserver(() => { if (hasLoggedOutMarker()) { obs.disconnect(); markLoggedOut(); } });
+        obs.observe(document.documentElement, {childList: true, subtree: true});
+        setTimeout(() => obs.disconnect(), 6000);
+    }
+
     // ---- 獲得ボタンを探す ----
+    if (hasLoggedOutMarker()) { markLoggedOut(); return; }
     if (CFG.mode === 'qr' && CFG.qrSel && findQr(false)) { watchQr(false); return; }  // 既にQRの画面
     const found = document.querySelector(CFG.selector);
-    if (found) { onButton(found); return; }
+    if (found) { onButton(found); watchMarkerAfterFound(); return; }
 
     setStyle();  // ボタンを待っている間も全体を隠しておく
     if (CFG.mode === 'qr' && CFG.qrSel) watchQr(false);
     function loggedOut() {
-        let marker = null;
-        try { marker = CFG.loggedOutSel ? document.querySelector(CFG.loggedOutSel) : null; } catch (e) {}
-        if (marker) {
-            observer.disconnect();
-            window.__cutoutObserver = null;
-            clearTimeout(window.__cutoutTimer);
-            window.__cutoutState = 'notfound';
-            return true;
-        }
+        if (hasLoggedOutMarker()) { markLoggedOut(); return true; }
         return false;
     }
     const observer = new MutationObserver(() => {
         if (window.__cutoutState === 'qr') { observer.disconnect(); return; }
         const t = document.querySelector(CFG.selector);
+        if (loggedOut()) return;
         if (t) {
             observer.disconnect();
             window.__cutoutObserver = null;
             clearTimeout(window.__cutoutTimer);
             onButton(t);
-        } else {
-            loggedOut();
+            watchMarkerAfterFound();
         }
     });
     observer.observe(document.documentElement, {childList: true, subtree: true});
@@ -285,6 +299,7 @@ class ExternalBrowserPage(QWebEnginePage):
     広告主や ASP など別サイトへ移る時点で標準ブラウザへ渡す。
     """
     external_opened = Signal(QUrl)  # 標準ブラウザで開いたとき
+    popup_inside = Signal(QUrl)  # ユーザーがリンクを押した／新しいタブのリンクをアプリ内で開いたとき
 
     def __init__(self, profile, parent=None):
         super().__init__(profile, parent)
@@ -301,6 +316,8 @@ class ExternalBrowserPage(QWebEnginePage):
         self.external_opened.emit(url)
 
     def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame):
+        if is_main_frame and nav_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
+            self.popup_inside.emit(url)  # ユーザーがリンク（ボタン）を押した
         # iframe（広告など）の読み込みは対象外。http(s) 以外（about:blank 等）もそのまま通す
         if is_main_frame and self.initial_domain and url.scheme() in ("http", "https"):
             # 案件のサイトと異なるサイトへ遷移しようとした場合（提携先への移動など）
@@ -331,6 +348,7 @@ class _PopupPage(QWebEnginePage):
     def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame):
         if url.scheme() in ("http", "https"):
             if self.opener.initial_domain and self.opener.is_inside(url):
+                self.opener.popup_inside.emit(url)
                 self.opener.load(url)
             else:
                 self.opener.open_external(url)
@@ -389,6 +407,8 @@ class DetailWebView(QWidget):
         self.state = ""
         self.full_page = False  # ログイン用に全体表示中か
         self._login_tried = False
+        self._found_polls = 0
+        self._clicked = False
         self.notfound_reason = ""
         self._login_info: dict | None = None
         self._login_phase = ""  # "" / "fill"（入力欄待ち） / "submitted"（送信後）
@@ -404,6 +424,7 @@ class DetailWebView(QWidget):
         self._return_timer.setSingleShot(True)
         self._return_timer.timeout.connect(self.reload_offer)
         self.page.external_opened.connect(self._on_external_opened)
+        self.page.popup_inside.connect(self._on_clicked)
         self.view.loadStarted.connect(self._on_load_started)
         self.view.loadFinished.connect(self._on_load_finished)
 
@@ -441,11 +462,18 @@ class DetailWebView(QWidget):
         self._load(offer)
 
     def _on_external_opened(self, _url):
+        self._on_clicked()
         if not self._login_phase and not self.full_page:
             self._return_timer.start(1500)
 
+    def _on_clicked(self, *_):
+        """ユーザーがボタンを押して先へ進んだ（以降のページでは自動ログインしない）"""
+        if not self._login_phase:
+            self._clicked = True
+
     def _load(self, offer: Offer):
         self._return_timer.stop()
+        self._clicked = False
         self.current_offer = offer
         self.current_selector = offer.selector
         self.full_page = False
@@ -485,6 +513,7 @@ class DetailWebView(QWidget):
         if self.full_page or not self.current_selector:
             return
         if ok:
+            self._found_polls = 0
             o = self.current_offer
             cfg = {"selector": self.current_selector, "waitMs": self.wait_ms,
                    "loggedOutSel": o.logged_out_selector if o else "",
@@ -507,8 +536,13 @@ class DetailWebView(QWidget):
                 self._poll.stop()
                 self._set_state("qr")
             elif state == "found":
-                if not (self.current_offer and self.current_offer.mode == "qr"):
-                    self._poll.stop()  # QRコード型はボタンが押されてQRが出るまで見張り続ける
+                o = self.current_offer
+                keep = o is not None and (
+                    o.mode == "qr"  # QRコード型はボタンが押されてQRが出るまで見張り続ける
+                    or (o.logged_out_selector and self._found_polls < 25))  # 後から出る「未ログインの目印」を待つ
+                self._found_polls += 1
+                if not keep:
+                    self._poll.stop()
                 self._set_state("found")
             elif state == "notfound":
                 self._poll.stop()
@@ -516,15 +550,12 @@ class DetailWebView(QWidget):
         self.page.runJavaScript("window.__cutoutState || ''", 0, got)
 
     # ---------- 自動ログイン ----------
-    def _on_offer_page(self) -> bool:
-        def bare(u: QUrl) -> str:
-            return u.toString().split("#")[0]
-        return self.current_offer is not None and bare(self.view.url()) == bare(QUrl(self.current_offer.url))
-
     def _not_found(self):
-        # 自動ログインは案件ページそのものでボタンが無いときだけ（ボタンを押した後の途中のページでは行わない）
+        # 自動ログインは、案件ページを開いてボタンを押す前にボタンが無いときだけ行う。
+        # 未ログインだと案件ページからトップ等へ転送されるサイトもあるので、URL の一致までは求めない。
+        # （ボタンを押した後の途中のページでは行わない）
         if (not self._login_tried and self.login_provider and self.current_offer is not None
-                and self._on_offer_page()):
+                and not self._clicked):
             self._login_tried = True
             self._login_info = None
             info = self.login_provider(self.current_offer)
