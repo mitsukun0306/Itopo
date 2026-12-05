@@ -1,0 +1,230 @@
+"""共有サーバーのテスト（ログイン・権限・案件・割り振り）"""
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+
+from server import db
+from server.app import create_app, create_user
+from server.security import hash_password, verify_password
+
+OFFER = {"name": "案件A", "reward": "1,000pt", "description": "説明", "conditions": "条件",
+         "url": "https://example.co.jp/a", "selector": "#get-btn"}
+
+
+@pytest.fixture
+def engine(tmp_path):
+    # TEST_DATABASE_URL を設定すると PostgreSQL でも同じテストを流せる（Render と同じ種類のDB）
+    url = os.environ.get("TEST_DATABASE_URL")
+    if url:
+        db.metadata.drop_all(db.make_engine(url))
+    e = db.make_engine(url or f"sqlite:///{tmp_path / 'test.db'}")
+    with e.begin() as conn:
+        create_user(conn, "admin", "adminpass1", "管理者", "admin")
+    return e
+
+
+@pytest.fixture
+def client(engine):
+    return TestClient(create_app(engine))
+
+
+def login(client, username, password):
+    r = client.post("/api/login", json={"username": username, "password": password})
+    assert r.status_code == 200, r.text
+    return {"Authorization": "Bearer " + r.json()["token"]}
+
+
+@pytest.fixture
+def admin(client):
+    return login(client, "admin", "adminpass1")
+
+
+def make_user(client, admin, username="taro", password="taropass1", role="user"):
+    r = client.post("/api/admin/users", headers=admin,
+                    json={"username": username, "password": password, "display_name": "太郎", "role": role})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def make_offer(client, admin, **kw):
+    r = client.post("/api/admin/offers", headers=admin, json={**OFFER, **kw})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+# ---------- パスワード ----------
+def test_password_is_hashed_and_verified():
+    h = hash_password("secret123")
+    assert "secret123" not in h and h.startswith("scrypt$")
+    assert verify_password("secret123", h)
+    assert not verify_password("secret124", h)
+    assert not verify_password("secret123", "garbage")
+    assert hash_password("secret123") != h  # ソルトが毎回違う
+
+
+def test_password_not_stored_in_plain_text(client, admin, engine):
+    make_user(client, admin)
+    with engine.connect() as conn:
+        for row in conn.execute(db.users.select()):
+            assert "taropass1" not in row.password_hash
+
+
+# ---------- ログイン ----------
+def test_login_wrong_password(client):
+    r = client.post("/api/login", json={"username": "admin", "password": "nope"})
+    assert r.status_code == 401
+
+
+def test_login_unknown_user(client):
+    r = client.post("/api/login", json={"username": "ghost", "password": "whatever1"})
+    assert r.status_code == 401
+
+
+def test_me_requires_login(client):
+    assert client.get("/api/me").status_code == 401
+    assert client.get("/api/me", headers={"Authorization": "Bearer bad"}).status_code == 401
+
+
+def test_logout_invalidates_token(client, admin):
+    assert client.get("/api/me", headers=admin).status_code == 200
+    client.post("/api/logout", headers=admin)
+    assert client.get("/api/me", headers=admin).status_code == 401
+
+
+def test_lockout_after_repeated_failures(client):
+    for _ in range(5):
+        client.post("/api/login", json={"username": "admin", "password": "wrong"})
+    # 正しいパスワードでもしばらくは入れない
+    r = client.post("/api/login", json={"username": "admin", "password": "adminpass1"})
+    assert r.status_code == 429
+
+
+def test_no_self_registration_endpoint(client):
+    for path in ("/api/register", "/api/signup", "/api/users"):
+        assert client.post(path, json={"username": "x", "password": "yyyyyyyy"}).status_code in (404, 405)
+
+
+def test_bootstrap_admin_from_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADMIN_USERNAME", "boss")
+    monkeypatch.setenv("ADMIN_PASSWORD", "bosspass1")
+    c = TestClient(create_app(db.make_engine(f"sqlite:///{tmp_path / 'b.db'}")))
+    r = c.post("/api/login", json={"username": "boss", "password": "bosspass1"})
+    assert r.status_code == 200 and r.json()["user"]["role"] == "admin"
+
+
+# ---------- 権限 ----------
+ADMIN_ENDPOINTS = [
+    ("get", "/api/admin/offers", None),
+    ("post", "/api/admin/offers", OFFER),
+    ("put", "/api/admin/offers/1", OFFER),
+    ("delete", "/api/admin/offers/1", None),
+    ("get", "/api/admin/users", None),
+    ("post", "/api/admin/users", {"username": "evil", "password": "evilpass1"}),
+    ("patch", "/api/admin/users/1", {"role": "user"}),
+    ("get", "/api/admin/users/1/offers", None),
+    ("put", "/api/admin/users/2/offers", {"offer_ids": []}),
+]
+
+
+@pytest.mark.parametrize("method, path, body", ADMIN_ENDPOINTS)
+def test_regular_user_cannot_use_admin_api(client, admin, method, path, body):
+    make_offer(client, admin)
+    make_user(client, admin)
+    user = login(client, "taro", "taropass1")
+    kwargs = {"json": body} if body is not None else {}
+    assert getattr(client, method)(path, headers=user, **kwargs).status_code == 403
+    assert getattr(client, method)(path, **kwargs).status_code == 401  # 未ログイン
+
+
+def test_user_sees_only_assigned_offers(client, admin):
+    a = make_offer(client, admin, name="A")
+    b = make_offer(client, admin, name="B")
+    taro = make_user(client, admin)
+    hanako = make_user(client, admin, "hanako", "hanakopass1")
+    client.put(f"/api/admin/users/{taro['id']}/offers", headers=admin, json={"offer_ids": [a["id"]]})
+    client.put(f"/api/admin/users/{hanako['id']}/offers", headers=admin, json={"offer_ids": [a["id"], b["id"]]})
+
+    t = login(client, "taro", "taropass1")
+    assert [o["name"] for o in client.get("/api/my/offers", headers=t).json()] == ["A"]
+    assert client.get(f"/api/my/offers/{a['id']}", headers=t).json()["reward"] == "1,000pt"
+    assert client.get(f"/api/my/offers/{b['id']}", headers=t).status_code == 404
+
+    h = login(client, "hanako", "hanakopass1")
+    assert [o["name"] for o in client.get("/api/my/offers", headers=h).json()] == ["A", "B"]
+
+
+# ---------- 管理者の操作 ----------
+def test_offer_crud(client, admin):
+    o = make_offer(client, admin)
+    assert o["name"] == "案件A" and o["conditions"] == "条件"
+    r = client.put(f"/api/admin/offers/{o['id']}", headers=admin, json={**OFFER, "reward": "2,000pt"})
+    assert r.json()["reward"] == "2,000pt"
+    assert client.delete(f"/api/admin/offers/{o['id']}", headers=admin).status_code == 200
+    assert client.get("/api/admin/offers", headers=admin).json() == []
+    assert client.put(f"/api/admin/offers/{o['id']}", headers=admin, json=OFFER).status_code == 404
+
+
+def test_offer_requires_url_and_selector(client, admin):
+    r = client.post("/api/admin/offers", headers=admin, json={**OFFER, "selector": ""})
+    assert r.status_code == 422
+
+
+def test_deleting_offer_removes_assignment(client, admin):
+    o = make_offer(client, admin)
+    u = make_user(client, admin)
+    client.put(f"/api/admin/users/{u['id']}/offers", headers=admin, json={"offer_ids": [o["id"]]})
+    client.delete(f"/api/admin/offers/{o['id']}", headers=admin)
+    assert client.get(f"/api/admin/users/{u['id']}/offers", headers=admin).json() == {"offer_ids": []}
+
+
+def test_assign_unknown_offer_rejected(client, admin):
+    u = make_user(client, admin)
+    r = client.put(f"/api/admin/users/{u['id']}/offers", headers=admin, json={"offer_ids": [999]})
+    assert r.status_code == 400
+
+
+def test_duplicate_username_rejected(client, admin):
+    make_user(client, admin)
+    r = client.post("/api/admin/users", headers=admin, json={"username": "taro", "password": "otherpass1"})
+    assert r.status_code == 409
+
+
+@pytest.mark.parametrize("username, password", [("ab", "longenough1"), ("日本語", "longenough1"), ("okname", "short")])
+def test_invalid_new_user_rejected(client, admin, username, password):
+    r = client.post("/api/admin/users", headers=admin, json={"username": username, "password": password})
+    assert r.status_code == 400
+
+
+def test_disabled_user_cannot_login_and_is_logged_out(client, admin):
+    u = make_user(client, admin)
+    t = login(client, "taro", "taropass1")
+    client.patch(f"/api/admin/users/{u['id']}", headers=admin, json={"active": False})
+    assert client.get("/api/my/offers", headers=t).status_code == 401
+    r = client.post("/api/login", json={"username": "taro", "password": "taropass1"})
+    assert r.status_code == 401
+    client.patch(f"/api/admin/users/{u['id']}", headers=admin, json={"active": True})
+    login(client, "taro", "taropass1")
+
+
+def test_password_reset_by_admin(client, admin):
+    u = make_user(client, admin)
+    client.patch(f"/api/admin/users/{u['id']}", headers=admin, json={"password": "newpass123"})
+    assert client.post("/api/login", json={"username": "taro", "password": "taropass1"}).status_code == 401
+    login(client, "taro", "newpass123")
+
+
+def test_cannot_remove_last_admin(client, admin):
+    me = client.get("/api/me", headers=admin).json()
+    assert client.patch(f"/api/admin/users/{me['id']}", headers=admin, json={"active": False}).status_code == 400
+    assert client.patch(f"/api/admin/users/{me['id']}", headers=admin, json={"role": "user"}).status_code == 400
+    # 2人目の管理者がいれば外せる
+    make_user(client, admin, "admin2", "admin2pass", role="admin")
+    assert client.patch(f"/api/admin/users/{me['id']}", headers=admin, json={"role": "user"}).status_code == 200
+
+
+def test_database_url_conversion(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgres://u:p@host/db")
+    assert db.database_url() == "postgresql+psycopg://u:p@host/db"
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@host/db")
+    assert db.database_url() == "postgresql+psycopg://u:p@host/db"

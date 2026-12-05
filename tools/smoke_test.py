@@ -3,6 +3,7 @@
 使い方（リポジトリ直下で）:  python tools/smoke_test.py
 
 - testpages/ をローカルサーバー (http://localhost:8765) で配信します
+- いとPO サーバーも一時データベースで起動し、テスト用の管理者・ユーザー・案件を登録します
 - 本物の Cookie 等を汚さないよう、一時フォルダをホームとして使います
 - 外部ブラウザは実際には開かず、「開こうとしたURL」を記録して確認します
 - ボタンのクリックはこのテスト内でのみ JavaScript で行います（アプリ本体は自動クリックしません）
@@ -15,6 +16,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,12 +28,15 @@ sys.path.insert(0, str(ROOT))
 _tmp_home = tempfile.mkdtemp(prefix="itopo-smoke-")
 os.environ["HOME"] = os.environ["USERPROFILE"] = _tmp_home
 
-from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtCore import QSettings, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import main  # noqa: E402
+import uvicorn  # noqa: E402
+from api_client import ApiClient  # noqa: E402
+from server import db  # noqa: E402
+from server.app import create_app, create_user  # noqa: E402
 
-main.DATA_FILE = PAGES / "offers.json"
 opened: list[str] = []
 main.QDesktopServices.openUrl = staticmethod(lambda url: opened.append(url.toString()) or True)
 
@@ -58,10 +63,83 @@ except OSError:  # IPv6 が使えない環境
     server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
+# --- いとPO サーバーを一時DBで起動し、テスト用のアカウントと案件を登録する ---
+engine = db.make_engine(f"sqlite:///{Path(_tmp_home) / 'smoke.db'}")
+with engine.begin() as conn:
+    create_user(conn, "admin", "adminpass1", "管理者", "admin")
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    API_PORT = s.getsockname()[1]
+api_server = uvicorn.Server(uvicorn.Config(create_app(engine), host="127.0.0.1", port=API_PORT, log_level="warning"))
+threading.Thread(target=api_server.run, daemon=True).start()
+while not api_server.started:
+    time.sleep(0.05)
+API_URL = f"http://127.0.0.1:{API_PORT}"
+
+seed = ApiClient(API_URL)
+seed.login("admin", "adminpass1")
+test_offers = []
+for o in main.load_offers_json(PAGES / "offers.json"):
+    o.reward = "500pt"
+    o.description = "スモークテスト用の案件です。"
+    test_offers.append(seed.create_offer(o))
+hidden = seed.create_offer(main.Offer(name="割り振っていない案件", url="http://127.0.0.1:8765/other.html",
+                                      selector="#get-btn"))
+taro = seed.create_user("taro", "taropass1", "太郎")
+seed.set_assignments(taro.id, [o.id for o in test_offers])
+
 app = QApplication(sys.argv)
-win = main.MainWindow()
+settings = QSettings(str(Path(_tmp_home) / "settings.ini"), QSettings.IniFormat)
+results: list[tuple[str, bool, str]] = []
+
+
+def check(name, ok, detail=""):
+    results.append((name, bool(ok), detail))
+
+
+# --- ログイン画面 ---
+dlg = main.LoginDialog(settings)
+dlg.server_edit.setText(API_URL)
+dlg.username_edit.setText("taro")
+dlg.password_edit.setText("wrongpass")
+check("ログイン: 間違ったパスワードでは入れない", not dlg.try_login() and dlg.client is None, dlg.message.text())
+dlg.password_edit.setText("taropass1")
+check("ログイン: 管理者が作ったアカウントで入れる", dlg.try_login() and dlg.client.user.username == "taro",
+      dlg.message.text())
+client = dlg.client
+
+# --- 管理者画面 ---
+admin_client = ApiClient(API_URL)
+admin_client.login("admin", "adminpass1")
+admin_win = main.AdminWindow(admin_client)
+check("管理者画面: 案件・ユーザー・割り振りのタブがある",
+      [admin_win.tabs.tabText(i) for i in range(admin_win.tabs.count())] == ["案件", "ユーザー", "割り振り"])
+check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 5,
+      str(admin_win.offer_table.rowCount()))
+admin_win.close()
+
+# --- 一般ユーザー画面 ---
+win = main.UserWindow(client)
 win.show()
-dv = win.detail_view
+names = [win.list_widget.item(i).data(main.Qt.UserRole).name for i in range(win.list_widget.count())]
+check("ユーザー画面: 割り振られた案件だけがリストに出る",
+      names == [o.name for o in test_offers] and hidden.name not in names, str(names))
+labels = [b.text() for b in win.findChildren(main.QPushButton)]
+check("ユーザー画面: 追加・編集・削除などの管理機能が無い",
+      not any(w in t for t in labels for w in ("追加", "編集", "削除", "割り振")), str(labels))
+try:
+    client.list_users()
+    check("サーバー: 一般ユーザーの管理操作を拒否する", False, "拒否されなかった")
+except main.ApiError as e:
+    check("サーバー: 一般ユーザーの管理操作を拒否する", e.status == 403, str(e))
+
+win.list_widget.setCurrentRow(0)
+check("ユーザー画面: 案件詳細に名前・報酬・説明が出る",
+      win.detail.name_label.text() == test_offers[0].name and "500pt" in win.detail.reward_label.text()
+      and win.detail.description_label.text() == "スモークテスト用の案件です。",
+      f"{win.detail.name_label.text()} / {win.detail.reward_label.text()}")
+
+dv = win.detail.web
 offers = win.offers
 PARTNER = f"http://127.0.0.1:{PORT}/partner.html"
 
@@ -75,12 +153,7 @@ CLICK_JS = "document.getElementById('get-btn').click()"
 POLL_MS = 300
 TIMEOUT_MS = 10000  # 1項目あたりの待ち時間の上限
 
-results: list[tuple[str, bool, str]] = []
 steps: list = []
-
-
-def check(name, ok, detail=""):
-    results.append((name, bool(ok), detail))
 
 
 def run_next():
@@ -139,7 +212,7 @@ def click():
 # --- テスト1: 後から表示されるボタンが切り抜かれる / 外部ブラウザで開く ---
 @step
 def _():
-    dv.load_offer(offers[0])
+    win.show_offer(offers[0])
     wait_state(at("/late.html"), lambda s: check("テスト1: 後から出るボタンが切り抜かれる", at("/late.html")(s), str(s)))
 
 @step
@@ -151,7 +224,7 @@ def _():
 @step
 def _():
     opened.clear()
-    dv.load_offer(offers[3])
+    win.show_offer(offers[3])
     def cb(s):
         check("テスト4: 案件の切り替えで外部ブラウザが開かない", not opened, str(opened))
         check("テスト4: 切り替え先がアプリ内で切り抜かれる", at("/other.html")(s), str(s))
@@ -160,7 +233,7 @@ def _():
 # --- テスト3: 同じサイトのサブドメインへの移動はアプリ内のまま ---
 @step
 def _():
-    dv.load_offer(offers[2])
+    win.show_offer(offers[2])
     wait_state(at("/subdomain.html"), lambda s: None)
 
 @step
@@ -176,7 +249,7 @@ def _():
 # --- テスト2: target=_blank は標準ブラウザで開き、アプリの画面は残る ---
 @step
 def _():
-    dv.load_offer(offers[1])
+    win.show_offer(offers[1])
     wait_state(at("/blank.html"), lambda s: None)
 
 @step
@@ -197,6 +270,7 @@ def finish():
     print(f"\n{len(results) - failed}/{len(results)} 件成功")
     server.shutdown()
     win.close()
+    api_server.should_exit = True
     app.exit(1 if failed else 0)
 
 
