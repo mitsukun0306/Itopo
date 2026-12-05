@@ -15,7 +15,15 @@ server/          共有サーバー（FastAPI。Render では PostgreSQL、手�
 render.yaml      Render の設定
 ```
 
-## 準備（初回だけ・Windows の PowerShell）
+## 配布版（コマンド不要）
+
+GitHub の [Releases](../../releases/latest) にある `Itopo-windows.zip` をダウンロードし、右クリック →「すべて展開」→ 展開した `Itopo` フォルダの `Itopo.exe` をダブルクリックします。
+Python のインストールは要りません。初回に「Windows によって PC が保護されました」と出たら「詳細情報」→「実行」を押してください。
+
+配布版は GitHub Actions（`.github/workflows/windows-build.yml`）が、コードが更新されるたびに自動で作ります（テストに通ったときだけ）。
+Actions 画面の「Windows版をビルド」→「Run workflow」ボタンで手動でも作れます。
+
+## 開発用の準備（初回だけ・Windows の PowerShell）
 
 ```powershell
 cd Itopo
