@@ -22,6 +22,8 @@ users = Table(
     Column("password_hash", String(255), nullable=False),
     Column("role", String(16), nullable=False, default="user"),  # "admin" か "user"
     Column("active", Boolean, nullable=False, default=True),
+    # 案件ページの読み込み中やログイン中に、ボタン部分を目隠し（メッセージと進行バー）で覆うか
+    Column("blind_enabled", Boolean, nullable=False, default=True, server_default=text("true")),
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
 )
 
@@ -122,6 +124,10 @@ def _migrate(engine):
     if "site_id" not in cols:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE offers ADD COLUMN site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL"))
+    ucols = {c["name"] for c in inspect(engine).get_columns("users")}
+    if "blind_enabled" not in ucols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN blind_enabled BOOLEAN NOT NULL DEFAULT TRUE"))
     cols = {c["name"] for c in inspect(engine).get_columns("offers")}
     with engine.begin() as conn:
         if "mode" not in cols:

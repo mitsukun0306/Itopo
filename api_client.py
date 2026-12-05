@@ -65,6 +65,7 @@ class User:
     display_name: str
     role: str
     active: bool = True
+    blind_enabled: bool = True  # 読み込み中などにボタン部分を目隠しで覆うか（管理者がユーザーごとに設定）
 
     @property
     def is_admin(self) -> bool:

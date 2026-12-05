@@ -489,6 +489,7 @@ class DetailWebView(QWidget):
         self.blind_progress.setFixedWidth(280)
         blind_lay.addWidget(self.blind_progress, 0, Qt.AlignCenter)
         blind_lay.addStretch()
+        self.blind_enabled = True  # 管理者がユーザーごとにオフにできる
         self._update_blind("")
 
         self.wait_ms = 15000  # ボタンが後から出るのを待つ時間
@@ -533,7 +534,7 @@ class DetailWebView(QWidget):
 
     def _update_blind(self, state: str):
         """切り抜きが終わるまで（found）と、ボタンが出なかったときはページを目隠しする"""
-        if state in ("found", "fullpage", "qr", "captcha"):
+        if not self.blind_enabled or state in ("found", "fullpage", "qr", "captcha"):
             self.blind.hide()
             return
         self.blind_label.setText(self._BLIND_TEXT.get(state, "獲得ボタンを準備しています…"))
@@ -1100,6 +1101,8 @@ class UserWindow(_SessionWindow):
         self.stack.addWidget(self.empty_label)
         self.detail = OfferDetailPanel(profile_for(client))
         self.detail.web.login_provider = self._login_info
+        self.detail.web.blind_enabled = client.user.blind_enabled
+        self.detail.web._update_blind(self.detail.web.state)
         self.stack.addWidget(self.detail)
 
         splitter.addWidget(sidebar)
@@ -1236,10 +1239,13 @@ class UserDialog(QDialog):
             "変更するときだけ入力（8文字以上）" if user else "8文字以上")
         self.active_check = QCheckBox("ログインできる（外すと無効）")
         self.active_check.setChecked(user.active if user else True)
+        self.blind_check = QCheckBox("目隠しを使う（読み込み中・ログイン中の画面を隠す）")
+        self.blind_check.setChecked(user.blind_enabled if user else True)
         form.addRow("ユーザー名:", self.username_edit)
         form.addRow("表示名:", self.display_edit)
         form.addRow("権限:", self.role_combo)
         form.addRow("パスワード:", self.password_edit)
+        form.addRow("", self.blind_check)
         if user:
             form.addRow("", self.active_check)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -1460,7 +1466,7 @@ class AdminWindow(_SessionWindow):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.addLayout(self._buttons(("＋ ユーザーを追加", self.add_user), ("編集", self.edit_user)))
-        self.user_table = _table(["ID", "ユーザー名", "表示名", "権限", "状態"])
+        self.user_table = _table(["ID", "ユーザー名", "表示名", "権限", "状態", "目隠し"])
         self.user_table.doubleClicked.connect(self.edit_user)
         lay.addWidget(self.user_table)
         return w
@@ -1522,7 +1528,8 @@ class AdminWindow(_SessionWindow):
         self.user_table.setRowCount(len(users))
         for r, u in enumerate(users):
             vals = [str(u.id), u.username, u.display_name,
-                    "管理者" if u.is_admin else "一般", "有効" if u.active else "無効"]
+                    "管理者" if u.is_admin else "一般", "有効" if u.active else "無効",
+                    "オン" if u.blind_enabled else "オフ"]
             for c, v in enumerate(vals):
                 self.user_table.setItem(r, c, QTableWidgetItem(v))
 
@@ -1632,6 +1639,8 @@ class AdminWindow(_SessionWindow):
         user = self.api(self.client.create_user, dlg.username_edit.text().strip(),
                         dlg.password_edit.text(), dlg.display_edit.text().strip(),
                         dlg.role_combo.currentData())
+        if user and not dlg.blind_check.isChecked():
+            user = self.api(self.client.update_user, user.id, blind_enabled=False)
         if user:
             self.reload()
 
@@ -1644,7 +1653,8 @@ class AdminWindow(_SessionWindow):
             return
         changes = {"display_name": dlg.display_edit.text().strip(),
                    "role": dlg.role_combo.currentData(),
-                   "active": dlg.active_check.isChecked()}
+                   "active": dlg.active_check.isChecked(),
+                   "blind_enabled": dlg.blind_check.isChecked()}
         if dlg.password_edit.text():
             changes["password"] = dlg.password_edit.text()
         if self.api(self.client.update_user, user.id, **changes):

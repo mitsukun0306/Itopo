@@ -355,3 +355,30 @@ def test_popup_login_site(client, admin):
                     json={"name": "Freecash", "login_url": "", "login_open_selector": "#open-login"})
     assert r.status_code == 201, r.text
     assert r.json()["login_url"] == "" and r.json()["login_open_selector"] == "#open-login"
+
+
+def test_blind_toggle_per_user(client, admin):
+    u = make_user(client, admin)
+    assert u["blind_enabled"] is True
+    r = client.patch(f"/api/admin/users/{u['id']}", headers=admin, json={"blind_enabled": False})
+    assert r.status_code == 200 and r.json()["blind_enabled"] is False
+    me = client.get("/api/me", headers=login(client, "taro", "taropass1")).json()
+    assert me["blind_enabled"] is False
+    listed = {x["username"]: x for x in client.get("/api/admin/users", headers=admin).json()}
+    assert listed["taro"]["blind_enabled"] is False and listed["admin"]["blind_enabled"] is True
+
+
+def test_migration_adds_blind_enabled_to_old_users_table(tmp_path):
+    import sqlite3
+    path = tmp_path / "old_users.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE,"
+                " password_hash TEXT NOT NULL, display_name TEXT NOT NULL, role TEXT NOT NULL,"
+                " active BOOLEAN NOT NULL, created_at TIMESTAMP)")
+    con.execute("INSERT INTO users (username, password_hash, display_name, role, active)"
+                " VALUES ('old', 'x', '', 'user', 1)")
+    con.commit()
+    con.close()
+    e = db.make_engine(f"sqlite:///{path}")
+    with e.connect() as conn:
+        assert conn.execute(db.users.select()).first().blind_enabled is True

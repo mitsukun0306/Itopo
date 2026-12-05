@@ -74,6 +74,7 @@ class UserUpdate(BaseModel):
     role: str | None = None
     active: bool | None = None
     password: str | None = None
+    blind_enabled: bool | None = None
 
 
 class AssignIn(BaseModel):
@@ -82,7 +83,7 @@ class AssignIn(BaseModel):
 
 def _user_out(row) -> dict:
     return {"id": row.id, "username": row.username, "display_name": row.display_name,
-            "role": row.role, "active": bool(row.active)}
+            "role": row.role, "active": bool(row.active), "blind_enabled": bool(row.blind_enabled)}
 
 
 def _offer_out(row) -> dict:
@@ -368,6 +369,8 @@ def create_app(engine=None) -> FastAPI:
             values["role"] = body.role
         if body.active is not None:
             values["active"] = body.active
+        if body.blind_enabled is not None:
+            values["blind_enabled"] = body.blind_enabled
         if body.password:
             _check_password(body.password)
             values["password_hash"] = hash_password(body.password)

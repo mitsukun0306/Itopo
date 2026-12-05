@@ -148,6 +148,8 @@ check("管理者画面: 案件・ユーザー・割り振り・ポイントサ�
       [admin_win.tabs.tabText(i) for i in range(admin_win.tabs.count())] == ["案件", "ユーザー", "割り振り", "ポイントサイト"])
 check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 11,
       str(admin_win.offer_table.rowCount()))
+hdrs = [admin_win.user_table.horizontalHeaderItem(i).text() for i in range(admin_win.user_table.columnCount())]
+check("管理者画面: ユーザーごとの目隠しオン/オフが見える", "目隠し" in hdrs, str(hdrs))
 admin_win.close()
 
 # --- 一般ユーザー画面 ---
@@ -514,6 +516,20 @@ def _():
               dv.state == "found" and "logging_in" in states, str(states))
         check("テスト11: 獲得ボタンは自動で押されない", not opened, str(opened))
     wait_until(lambda: dv.state in ("found", "notfound", "login_failed"), cb)
+
+
+# --- テスト12: 管理者が目隠しをオフにしたユーザーには目隠しを出さない ---
+@step
+def _():
+    states.clear()
+    blind_seen.clear()
+    dv.blind_enabled = False
+    win.show_offer(offers[0])
+    def cb():
+        check("テスト12: 目隠しオフのユーザーには読み込み中も目隠しが出ない",
+              dv.state == "found" and not any(v for _, v in blind_seen), str(blind_seen))
+        dv.blind_enabled = True
+    wait_until(lambda: dv.state in ("found", "notfound"), cb)
 
 
 def finish():
