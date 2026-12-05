@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト9: ロボット確認つきのログイン画面</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<h1>ログイン（ロボット確認あり）</h1>
+<p class="noise">ここは隠れるはずの部分です</p>
+<form id="login-form">
+  <p><label>メールアドレス <input type="email" name="email" id="email"></label></p>
+  <p><label>パスワード <input type="password" name="password"></label></p>
+  <!-- reCAPTCHA の代わり（本物と同じクラス名・入力欄名） -->
+  <div class="g-recaptcha" data-sitekey="test-key" style="width:300px;height:78px;border:1px solid #ccc;padding:8px">
+    <button type="button" id="robot">私はロボットではありません</button>
+  </div>
+  <textarea name="g-recaptcha-response" style="display:none"></textarea>
+  <p><button type="submit">ログイン</button></p>
+  <p id="error" style="color:red"></p>
+</form>
+<script>
+document.getElementById("robot").addEventListener("click", () => {
+  document.querySelector("[name=g-recaptcha-response]").value = "token";
+  document.getElementById("robot").textContent = "確認しました";
+});
+document.getElementById("login-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (!f["g-recaptcha-response"].value) { document.getElementById("error").textContent = "ロボット確認をしてください"; return; }
+  if (f.email.value === "taro@example.jp" && f.password.value === "point-pass") {
+    document.cookie = "loggedin2=1; path=/";
+    location.href = "/landing.html";
+  } else {
+    document.getElementById("error").textContent = "IDかパスワードが違います";
+  }
+});
+</script>
+</body></html>

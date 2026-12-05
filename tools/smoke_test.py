@@ -103,6 +103,15 @@ test_offers.append(seed.create_offer(main.Offer(
 # テスト8: QRコード型（QRのセレクタは空にして自動で探させる）
 test_offers.append(seed.create_offer(main.Offer(
     name="テスト8: QRコード型の案件", url="http://site.localhost:8765/qr.html", selector="#get-btn", mode="qr")))
+# テスト9: ログイン画面にロボット確認があるサイト / テスト10: ページの前に Cloudflare の確認画面が出るサイト
+site2 = seed.create_site(main.Site(name="ロボット確認つきサイト", login_url="http://site.localhost:8765/captcha-login.html",
+                                   logged_out_selector="a[href*='login']"))
+seed.set_credential(site2.id, taro.id, "taro@example.jp", "point-pass")
+test_offers.append(seed.create_offer(main.Offer(
+    name="テスト9: ロボット確認つきログイン", url="http://site.localhost:8765/members2.html", selector="#get-btn",
+    site_id=site2.id)))
+test_offers.append(seed.create_offer(main.Offer(
+    name="テスト10: Cloudflare の確認画面", url="http://site.localhost:8765/challenge.html", selector="#get-btn")))
 seed.set_assignments(taro.id, [o.id for o in test_offers])
 
 app = QApplication(sys.argv)
@@ -131,7 +140,7 @@ admin_client.login("admin", "adminpass1")
 admin_win = main.AdminWindow(admin_client)
 check("管理者画面: 案件・ユーザー・割り振り・ポイントサイトのタブがある",
       [admin_win.tabs.tabText(i) for i in range(admin_win.tabs.count())] == ["案件", "ユーザー", "割り振り", "ポイントサイト"])
-check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 8,
+check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 10,
       str(admin_win.offer_table.rowCount()))
 admin_win.close()
 
@@ -422,6 +431,70 @@ def _():
     win.detail.status_button.click()  # 「最初に戻る」
     wait_until(lambda: dv.state == "found",
                lambda: check("テスト8: 「最初に戻る」でボタンの画面に戻る", dv.state == "found", dv.state))
+
+
+# --- テスト9: 自動ログイン中にロボット確認が出たら、その部分だけを表示し、確認後に自動で送信する ---
+CAPTCHA_STATE_JS = """JSON.stringify((function(){
+  function vis(sel){ var e = document.querySelector(sel); return e ? getComputedStyle(e).visibility : null; }
+  return {url: location.href, robot: vis('#robot'), email: vis('#email'), noise: vis('.noise'),
+          stage: vis('#cf-ok')};
+})())"""
+
+
+def wait_js(js, cond, cb, waited=0):
+    def done(r):
+        try:
+            st = json.loads(r) if r else {}
+        except ValueError:
+            st = {}
+        if cond(st) or waited >= TIMEOUT_MS:
+            cb(st)
+            run_next()
+        else:
+            QTimer.singleShot(POLL_MS, lambda: wait_js(js, cond, cb, waited + POLL_MS))
+    dv.page.runJavaScript(js, 0, done)
+
+
+@step
+def _():
+    states.clear()
+    win.show_offer(offers[7])
+    wait_until(lambda: dv.state == "captcha",
+               lambda: check("テスト9: ログイン中にロボット確認が出ると、確認待ちになる", dv.state == "captcha", str(states)))
+
+@step
+def _():
+    def cb(st):
+        check("テスト9: ロボット確認の部分だけが表示される（ID欄や他の部分は隠れる）",
+              st.get("robot") == "visible" and st.get("email") == "hidden" and st.get("noise") == "hidden"
+              and not dv.blind.isVisible(), str(st))
+    wait_js(CAPTCHA_STATE_JS, lambda st: st.get("robot") == "visible", cb)
+
+@step
+def _():
+    dv.page.runJavaScript("document.getElementById('robot').click()")  # ユーザーが確認する
+    wait_until(lambda: dv.state in ("found", "notfound", "login_failed"),
+               lambda: check("テスト9: 確認後は自動で送信され、案件ページのボタンが出る", dv.state == "found", str(states)))
+
+# --- テスト10: 案件ページの前の Cloudflare 確認画面はそのまま見せ、確認後はボタンを切り抜く ---
+@step
+def _():
+    states.clear()
+    win.show_offer(offers[8])
+    wait_until(lambda: dv.state == "captcha",
+               lambda: check("テスト10: 確認画面ではロボット確認を表示する", dv.state == "captcha", str(states)))
+
+@step
+def _():
+    wait_js(CAPTCHA_STATE_JS, lambda st: st.get("stage") == "visible",
+            lambda st: check("テスト10: 確認画面の中身が見える（目隠しされない）",
+                             st.get("stage") == "visible" and not dv.blind.isVisible(), str(st)))
+
+@step
+def _():
+    dv.page.runJavaScript("document.getElementById('cf-ok').click()")  # ユーザーが確認する
+    wait_until(lambda: dv.state == "found",
+               lambda: check("テスト10: 確認後のページでボタンが切り抜かれる", dv.state == "found", str(states)))
 
 
 def finish():

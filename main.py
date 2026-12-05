@@ -37,6 +37,60 @@ def load_offers_json(path: Path) -> list[Offer]:
         return [Offer.from_dict(d) for d in json.load(f)]
 
 
+# ロボット確認（reCAPTCHA / hCaptcha / Cloudflare Turnstile）を見分ける共通部分
+CAPTCHA_JS_COMMON = r"""
+    const CAPTCHA_SEL = '.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey], iframe[src*="recaptcha"], '
+        + 'iframe[src*="hcaptcha.com"], iframe[src*="challenges.cloudflare.com"]';
+    const CAPTCHA_TOKEN_SEL = 'textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"], '
+        + 'input[name="cf-turnstile-response"]';
+    function captchaEls() {
+        return [...document.querySelectorAll(CAPTCHA_SEL)].filter(e => {
+            if (e.closest('.grecaptcha-badge') || e.getAttribute('data-size') === 'invisible') return false;
+            const r = e.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+        });
+    }
+    function captchaSolved() {
+        return [...document.querySelectorAll(CAPTCHA_TOKEN_SEL)].some(e => e.value);
+    }
+    function cfChallengePage() {   // Cloudflare の「確認しています」画面（ページ全体がロボット確認）
+        return /just a moment|しばらくお待ちください/i.test(document.title)
+            || !!document.querySelector('#challenge-form, #challenge-stage, [id^="cf-chl"]');
+    }
+"""
+
+# ロボット確認の部品だけを表示する（ID・パスワード欄などは隠す）
+CAPTCHA_SHOW_JS = r"""
+(function() {
+""" + CAPTCHA_JS_COMMON + r"""
+    const old = document.getElementById('__cutout_style');
+    if (old) old.remove();
+    if (cfChallengePage()) return 'page';   // ページ全体が確認画面ならそのまま見せる
+    const style = document.createElement('style');
+    style.id = '__cutout_style';
+    style.innerHTML = `
+        body * { visibility: hidden !important; pointer-events: none !important; }
+        body { background: #f0f0f0 !important; }
+        .g-recaptcha, .g-recaptcha *, .h-captcha, .h-captcha *, .cf-turnstile, .cf-turnstile *,
+        [data-sitekey], [data-sitekey] *, iframe[src*="recaptcha"], iframe[src*="hcaptcha.com"],
+        iframe[src*="challenges.cloudflare.com"] { visibility: visible !important; pointer-events: auto !important; }
+        .grecaptcha-badge, .grecaptcha-badge * { visibility: hidden !important; }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+    const c = captchaEls()[0];
+    if (c) c.scrollIntoView({block: 'center', inline: 'center'});
+    return 'shown';
+})()
+"""
+
+# ロボット確認が済んだか（済んだ／消えたなら 'ready'）
+CAPTCHA_CHECK_JS = r"""
+(function() {
+""" + CAPTCHA_JS_COMMON + r"""
+    return (captchaSolved() || captchaEls().length === 0) && !cfChallengePage() ? 'ready' : 'wait';
+})()
+"""
+
 # ==========================================
 # マスク用JavaScript (完全切り抜き＆クリック透過版)
 # ==========================================
@@ -46,6 +100,7 @@ MASK_JS_TEMPLATE = r"""
     //       mode（"redirect" か "qr"）, qrSel（QRコードのセレクタ。空なら押した後に出た画像から自動で探す）
     const CFG = %s;
     const STYLE_ID = '__cutout_style';
+""" + CAPTCHA_JS_COMMON + r"""
     window.__cutoutState = 'waiting';
 
     // ---- 前回の切り抜き・待機処理を片付ける ----
@@ -176,7 +231,21 @@ MASK_JS_TEMPLATE = r"""
         setTimeout(() => obs.disconnect(), 6000);
     }
 
+    // ---- Cloudflare などの「ロボット確認」画面（ページ全体）ならそのまま見せてユーザーに確認してもらう ----
+    function showChallenge() {
+        const st = document.getElementById(STYLE_ID);
+        if (st) st.remove();
+        clearTimeout(window.__cutoutTimer);   // 確認中は「見つからない」にしない
+        window.__cutoutState = 'captcha';
+    }
+
     // ---- 獲得ボタンを探す ----
+    if (cfChallengePage()) {
+        showChallenge();
+        const obs = new MutationObserver(() => { if (!cfChallengePage()) obs.disconnect(); });
+        obs.observe(document.documentElement, {childList: true, subtree: true});
+        return;   // 確認が済むとページが切り替わり、もう一度ここから始まる
+    }
     if (hasLoggedOutMarker()) { markLoggedOut(); return; }
     if (CFG.mode === 'qr' && CFG.qrSel && findQr(false)) { watchQr(false); return; }  // 既にQRの画面
     const found = document.querySelector(CFG.selector);
@@ -237,7 +306,8 @@ UNMASK_JS = """
 # ポイントサイトのログイン画面で ID とパスワードを入れて送信する（獲得ボタンは押さない）
 LOGIN_FILL_JS_TEMPLATE = r"""
 (function() {
-    const USER_SEL = %s, PASS_SEL = %s, SUBMIT_SEL = %s, LOGIN_ID = %s, PASSWORD = %s;
+    const USER_SEL = %s, PASS_SEL = %s, SUBMIT_SEL = %s, LOGIN_ID = %s, PASSWORD = %s, SKIP_CAPTCHA = %s;
+""" + CAPTCHA_JS_COMMON + r"""
     function visible(el) { return el && (el.offsetParent !== null || el.getClientRects().length > 0); }
     function find(sel, fallbacks) {
         if (sel) return document.querySelector(sel);
@@ -259,6 +329,10 @@ LOGIN_FILL_JS_TEMPLATE = r"""
         el.dispatchEvent(new Event('input', {bubbles: true}));
         el.dispatchEvent(new Event('change', {bubbles: true}));
     }
+    // ロボット確認があれば、送信せずにユーザーに確認してもらう（アプリは確認を代行しない）
+    if (!SKIP_CAPTCHA && captchaEls().length > 0 && !captchaSolved()) return 'captcha';
+    const style = document.getElementById('__cutout_style');
+    if (style) style.remove();
     const form = pass.form;
     let btn = SUBMIT_SEL ? document.querySelector(SUBMIT_SEL) : null;
     if (!btn && form) btn = form.querySelector('button[type=submit], input[type=submit], button:not([type])');
@@ -367,7 +441,7 @@ class DetailWebView(QWidget):
     - それでも見つからなければ state_changed("notfound") を出す。show_full_page() で手動ログイン用に全体を見せられる
     獲得ボタン自体は押さない（押すのはユーザー）。
     """
-    state_changed = Signal(str)  # "loading" / "found" / "qr" / "notfound" / "logging_in" / "login_failed" / "fullpage"
+    state_changed = Signal(str)  # "loading" / "found" / "qr" / "captcha" / "notfound" / "logging_in" / "login_failed" / "fullpage"
     POLL_MS = 300
     LOGIN_FIELD_WAIT_MS = 10000   # ログイン画面の入力欄が出るのを待つ時間
     LOGIN_SUBMIT_WAIT_MS = 15000  # 送信後の画面移動を待つ時間（移動しないサイト向け）
@@ -419,6 +493,11 @@ class DetailWebView(QWidget):
         self._login_timer = QTimer(self)
         self._login_timer.setSingleShot(True)
         self._login_timer.timeout.connect(self._finish_login)
+        self._captcha_timer = QTimer(self)
+        self._captcha_timer.setInterval(1000)
+        self._captcha_timer.timeout.connect(self._check_captcha)
+        self._skip_captcha = False
+        self._captcha_waited = 0
         # 標準ブラウザへ渡したあとは、少しして案件ページ（切り抜き）に戻す
         self._return_timer = QTimer(self)
         self._return_timer.setSingleShot(True)
@@ -436,7 +515,7 @@ class DetailWebView(QWidget):
 
     def _update_blind(self, state: str):
         """切り抜きが終わるまで（found）と、ボタンが出なかったときはページを目隠しする"""
-        if state in ("found", "fullpage", "qr"):
+        if state in ("found", "fullpage", "qr", "captcha"):
             self.blind.hide()
             return
         self.blind_label.setText(self._BLIND_TEXT.get(state, "獲得ボタンを準備しています…"))
@@ -506,7 +585,10 @@ class DetailWebView(QWidget):
             self._login_waited = 0
             self._try_fill()
             return
-        if self._login_phase == "submitted":
+        if self._login_phase in ("submitted", "captcha"):
+            # 送信後（またはロボット確認の後にサイトが自分で送信した）の画面に移った
+            self._captcha_timer.stop()
+            self._login_phase = "submitted"
             # 送信後の画面に移った。少し待ってから案件ページに戻る
             self._login_timer.start(800)
             return
@@ -532,7 +614,9 @@ class DetailWebView(QWidget):
         def got(state):
             if self.full_page or self._login_phase:
                 return
-            if state == "qr":
+            if state == "captcha":
+                self._set_state("captcha")  # 確認が済むとページが切り替わる。見張りは続ける
+            elif state == "qr":
                 self._poll.stop()
                 self._set_state("qr")
             elif state == "found":
@@ -569,6 +653,7 @@ class DetailWebView(QWidget):
 
     def _start_login(self, info: dict):
         self._login_info = info
+        self._skip_captcha = False
         self._login_phase = "fill"
         login_url = QUrl(info["login_url"])
         self.page.extra_domains = {registrable_domain(login_url.host())}
@@ -581,12 +666,14 @@ class DetailWebView(QWidget):
         i = self._login_info
         js = LOGIN_FILL_JS_TEMPLATE % tuple(json.dumps(v) for v in (
             i.get("username_selector", ""), i.get("password_selector", ""), i.get("submit_selector", ""),
-            i["login_id"], i["password"]))
+            i["login_id"], i["password"], self._skip_captcha))
 
         def done(result):
             if self._login_phase != "fill":
                 return
-            if result == "submitted":
+            if result == "captcha":
+                self._start_captcha()
+            elif result == "submitted":
                 self._login_phase = "submitted"
                 self._login_timer.start(self.LOGIN_SUBMIT_WAIT_MS)
             elif self._login_waited < self.LOGIN_FIELD_WAIT_MS:
@@ -596,9 +683,41 @@ class DetailWebView(QWidget):
                 self._finish_login()  # 入力欄が見つからない
         self.page.runJavaScript(js, 0, done)
 
+    # ---------- ロボット確認 ----------
+    CAPTCHA_WAIT_MS = 180000  # ユーザーがロボット確認をするのを待つ時間
+
+    def _start_captcha(self):
+        """ID・パスワードを入れた状態で、ロボット確認の部品だけを見せてユーザーに確認してもらう"""
+        self._login_phase = "captcha"
+        self._captcha_waited = 0
+        self.page.runJavaScript(CAPTCHA_SHOW_JS)
+        self._set_state("captcha")
+        self._captcha_timer.start()
+
+    def _check_captcha(self):
+        if self._login_phase != "captcha" or not shiboken6.isValid(self.page):
+            self._captcha_timer.stop()
+            return
+        self._captcha_waited += self._captcha_timer.interval()
+        if self._captcha_waited > self.CAPTCHA_WAIT_MS:
+            self._captcha_timer.stop()
+            self._finish_login()
+            return
+
+        def got(result):
+            if result == "ready" and self._login_phase == "captcha":
+                self._captcha_timer.stop()
+                self._skip_captcha = True  # 確認済みなので送信する
+                self._login_phase = "fill"
+                self._set_state("logging_in")
+                self._login_waited = 0
+                self._try_fill()
+        self.page.runJavaScript(CAPTCHA_CHECK_JS, 0, got)
+
     def _finish_login(self):
         if not self._login_phase:
             return
+        self._captcha_timer.stop()
         self._login_phase = ""
         self._login_timer.stop()
         self.page.extra_domains = set()
@@ -610,6 +729,7 @@ class DetailWebView(QWidget):
             self.view.load(QUrl(offer.url))
 
     def _cancel_login(self):
+        self._captcha_timer.stop()
         self._login_phase = ""
         self._login_timer.stop()
         self.page.extra_domains = set()
@@ -854,6 +974,8 @@ class OfferDetailPanel(QWidget):
                      "獲得ボタンが見つかりませんでした。ログインしていない可能性があります"
                      "（ログインしていても出ない場合は、案件の設定を管理者に確認してください）。",
                      "ログインする"),
+        "captcha": ("color: #1f4e79; background: #e8f1fb; padding: 6px; border-radius: 4px;",
+                    "ロボットではないことの確認をしてください。確認が終わると自動で続きます。", ""),
         "qr": ("color: #1f6e3a; background: #e9f7ee; padding: 6px; border-radius: 4px;",
                "スマホのカメラで下のQRコードを読み取ってください。アプリのダウンロードと条件の達成後にポイントが付きます。",
                "最初に戻る"),

@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>Just a moment...</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<!-- Cloudflare の「確認しています」画面の代わり -->
+<div id="challenge-stage">
+  <p>サイトに接続する前に、接続が安全であることを確認しています</p>
+  <button id="cf-ok">確認</button>
+</div>
+<script>
+document.getElementById("cf-ok").addEventListener("click", () => location.replace("/blank.html"));
+</script>
+</body></html>
