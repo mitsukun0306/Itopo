@@ -35,7 +35,7 @@ python main.py
 ログイン画面で「サーバーURL」（例: `https://itopo-server.onrender.com`）、ユーザー名、パスワードを入れます。サーバーURLは次回から自動で入ります。
 Render の無料枠のサーバーは15分使われないと休止し、次のログインに1分ほどかかります。
 
-一般ユーザーに配るときは、`main.py` の `DEFAULT_SERVER_URL = ""` にサーバーURLを書いておくと入力の手間が省けます。
+サーバーURLは `main.py` の `DEFAULT_SERVER_URL`（`https://itopo-server.onrender.com`）が最初から入っています。
 
 ## 管理者の使い方
 

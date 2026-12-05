@@ -28,7 +28,7 @@ import shiboken6
 from api_client import ApiClient, ApiError, Offer, User
 
 # 配布するときにサーバーのURLをここに書いておくと、ログイン画面に最初から入ります
-DEFAULT_SERVER_URL = ""
+DEFAULT_SERVER_URL = "https://itopo-server.onrender.com"
 
 
 def load_offers_json(path: Path) -> list[Offer]:
