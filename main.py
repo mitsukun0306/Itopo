@@ -68,7 +68,9 @@ CAPTCHA_JS_COMMON = r"""
     }
     function cfChallengePage() {   // Cloudflare の「確認しています」画面（ページ全体がロボット確認）
         return /just a moment|しばらくお待ちください/i.test(document.title)
-            || !!document.querySelector('#challenge-form, #challenge-stage, [id^="cf-chl"]');
+            || !!document.querySelector('#challenge-form, #challenge-stage, '
+                + 'div[id^="cf-chl"]:not([id^="cf-chl-widget"]), form[id^="cf-chl"]');
+        // ※普通のページの Turnstile も id="cf-chl-widget-…" の欄を作るので、それは確認画面とみなさない
     }
     // ロボット確認の部品だけを表示する（他は隠す）。部品がまだ描かれていなければ灰色のまま待つ。
     // allowPage のときは、部品が見つからなければページ全体を見せる（止まったままにしないため）
@@ -315,13 +317,12 @@ MASK_JS_TEMPLATE = r"""
     function showChallenge() {
         clearTimeout(window.__cutoutTimer);   // 確認中は「見つからない」にしない
         window.__cutoutState = 'captcha';
-        // 確認の部品だけを切り抜く（描かれるまで少し待つ。15秒たっても見つからなければページ全体を見せる）
-        const t0 = Date.now();
+        // 確認の部品だけを切り抜く（ページ全体は見せない。部品が描かれるまでは灰色で待つ）
         cutoutCaptcha(false);
         clearInterval(window.__captchaTimer);
         window.__captchaTimer = setInterval(() => {
             if (!cfChallengePage()) { clearInterval(window.__captchaTimer); return; }
-            cutoutCaptcha(Date.now() - t0 > 15000);
+            cutoutCaptcha(false);
         }, 500);
     }
 
@@ -674,8 +675,13 @@ class DetailWebView(QWidget):
     BLIND_MAX_MS = 60000
 
     def _on_blind_too_long(self):
+        """進まないまま目隠しが続いたら、止めて「ログインする」などの操作を出す（ページ全体は勝手に見せない）"""
         if self.blind.isVisible() and self.state in ("loading", "logging_in"):
-            self.show_full_page()
+            tried = self._login_tried and self._login_info
+            self._cancel_login()
+            self._poll.stop()
+            self.view.stop()
+            self._set_state("login_failed" if tried else "notfound")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -965,8 +971,8 @@ class DetailWebView(QWidget):
 
         def got(result):
             if result != "ready" and self._login_phase == "captcha":
-                # 部品が描き直されても切り抜きを保つ（15秒たっても部品が無ければページ全体を見せる）
-                self.page.runJavaScript(captcha_show_js(self._captcha_waited > 15000))
+                # 部品が描き直されても切り抜きを保つ（ページ全体は見せない）
+                self.page.runJavaScript(captcha_show_js(False))
             if result == "ready" and self._login_phase == "captcha":
                 self._captcha_timer.stop()
                 self._skip_captcha = True  # 確認済みなので送信する

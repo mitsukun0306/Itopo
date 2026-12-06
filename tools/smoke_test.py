@@ -620,7 +620,9 @@ def _():
 # --- テスト15: ログイン中の Cloudflare 確認画面・shadow DOM の Turnstile で目隠しのまま止まらない ---
 CF_STATE_JS = """JSON.stringify((function(){
   function vis(sel){ var e = document.querySelector(sel); return e ? getComputedStyle(e).visibility : null; }
-  return {stage: vis('#cf-ok'), ts: vis('#ts'), email: vis('#email'), noise: vis('.noise')};
+  var em = document.querySelector('#email');
+  return {stage: vis('#cf-ok'), ts: vis('#ts'), email: vis('#email'), noise: vis('.noise'),
+          filled: em ? em.value : null};
 })())"""
 
 
@@ -642,6 +644,7 @@ def _():
             check("テスト15: ログイン欄の Turnstile（shadow DOM）だけが表示される",
                   dv.state == "captcha" and st.get("ts") == "visible" and st.get("email") == "hidden"
                   and not dv.blind.isVisible(), str((states, st)))
+            check("テスト15: 確認の前にID・パスワードは自動で入力済み", st.get("filled") == "taro@example.jp", str(st))
             dv.page.runJavaScript("window.__solveTurnstile()")
             wait_until(lambda: dv.state == "found",
                        lambda: check("テスト15: 確認後はログインして案件ページのボタンが出る",
@@ -661,7 +664,7 @@ def _():
     wait_for_state("captcha", challenge)
 
 
-# --- テスト16: 目隠しが長く続いたら、ページ全体を表示して操作できるようにする ---
+# --- テスト16: 目隠しが長く続いたら止めて、「ログインする」などの操作を出す ---
 @step
 def _():
     old = dv.BLIND_MAX_MS
@@ -670,11 +673,11 @@ def _():
     states.clear()
     win.show_offer(offers[4])
     def cb():
-        check("テスト16: 目隠しが続きすぎるとページ全体の表示に切り替わる",
-              dv.state == "fullpage" and not dv.blind.isVisible(), str(states))
+        check("テスト16: 目隠しが続きすぎると止めて「ログインする」を出す（ページ全体は見せない）",
+              dv.state == "notfound" and win.detail.status_button.isVisible(), str(states))
         dv.BLIND_MAX_MS = old
         dv.wait_ms = 2000
-    wait_until(lambda: dv.state == "fullpage", cb)
+    wait_until(lambda: dv.state == "notfound", cb)
 
 
 def finish():
