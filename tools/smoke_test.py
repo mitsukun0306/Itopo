@@ -125,6 +125,13 @@ seed.set_credential(site4.id, taro.id, "taro@example.jp", "point-pass")
 test_offers.append(seed.create_offer(main.Offer(
     name="テスト14: 確認コードつきログイン", url="http://site.localhost:8765/members4.html", selector="#get-btn",
     site_id=site4.id)))
+# テスト15: ログイン画面の前に Cloudflare の確認画面、ログイン欄に shadow DOM の Turnstile があるサイト
+site5 = seed.create_site(main.Site(name="Cloudflare つきサイト", login_url="http://site.localhost:8765/cf-login.html",
+                                   logged_out_selector="a[href*='login']"))
+seed.set_credential(site5.id, taro.id, "taro@example.jp", "point-pass")
+test_offers.append(seed.create_offer(main.Offer(
+    name="テスト15: Cloudflare つきログイン", url="http://site.localhost:8765/members5.html", selector="#get-btn",
+    site_id=site5.id)))
 seed.set_assignments(taro.id, [o.id for o in test_offers])
 
 app = QApplication(sys.argv)
@@ -153,7 +160,7 @@ admin_client.login("admin", "adminpass1")
 admin_win = main.AdminWindow(admin_client)
 check("管理者画面: 案件・ユーザー・割り振り・ポイントサイトのタブがある",
       [admin_win.tabs.tabText(i) for i in range(admin_win.tabs.count())] == ["案件", "ユーザー", "割り振り", "ポイントサイト"])
-check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 12,
+check("管理者画面: 登録された案件がすべて一覧に出る", admin_win.offer_table.rowCount() == 13,
       str(admin_win.offer_table.rowCount()))
 hdrs = [admin_win.user_table.horizontalHeaderItem(i).text() for i in range(admin_win.user_table.columnCount())]
 check("管理者画面: ユーザーごとの目隠しオン/オフが見える", "目隠し" in hdrs, str(hdrs))
@@ -609,6 +616,65 @@ def _():
     wait_otp()
 
 
+# --- テスト15: ログイン中の Cloudflare 確認画面・shadow DOM の Turnstile で目隠しのまま止まらない ---
+CF_STATE_JS = """JSON.stringify((function(){
+  function vis(sel){ var e = document.querySelector(sel); return e ? getComputedStyle(e).visibility : null; }
+  return {stage: vis('#cf-ok'), ts: vis('#ts'), email: vis('#email'), noise: vis('.noise')};
+})())"""
+
+
+def wait_for_state(target, cb, waited=0):
+    if dv.state == target or waited >= TIMEOUT_MS:
+        QTimer.singleShot(500, cb)
+    else:
+        QTimer.singleShot(POLL_MS, lambda: wait_for_state(target, cb, waited + POLL_MS))
+
+
+@step
+def _():
+    states.clear()
+    opened.clear()
+    win.show_offer(offers[11])
+    def turnstile():
+        def got(r):
+            st = json.loads(r) if r else {}
+            check("テスト15: ログイン欄の Turnstile（shadow DOM）だけが表示される",
+                  dv.state == "captcha" and st.get("ts") == "visible" and st.get("email") == "hidden"
+                  and not dv.blind.isVisible(), str((states, st)))
+            dv.page.runJavaScript("window.__solveTurnstile()")
+            wait_until(lambda: dv.state == "found",
+                       lambda: check("テスト15: 確認後はログインして案件ページのボタンが出る",
+                                     dv.state == "found" and not opened, str(states)))
+        dv.page.runJavaScript(CF_STATE_JS, 0, got)
+    def challenge():
+        def got(r):
+            st = json.loads(r) if r else {}
+            check("テスト15: ログイン画面の前の Cloudflare 確認画面が見える（目隠しされない）",
+                  dv.state == "captcha" and st.get("stage") == "visible" and not dv.blind.isVisible(),
+                  str((states, st)))
+            dv.page.runJavaScript("document.getElementById('cf-ok').click()")
+            states.clear()
+            wait_for_state("captcha", turnstile)
+        dv.page.runJavaScript(CF_STATE_JS, 0, got)
+    wait_for_state("captcha", challenge)
+
+
+# --- テスト16: 目隠しが長く続いたら、ページ全体を表示して操作できるようにする ---
+@step
+def _():
+    old = dv.BLIND_MAX_MS
+    dv.BLIND_MAX_MS = 1500
+    dv.wait_ms = 60000
+    states.clear()
+    win.show_offer(offers[4])
+    def cb():
+        check("テスト16: 目隠しが続きすぎるとページ全体の表示に切り替わる",
+              dv.state == "fullpage" and not dv.blind.isVisible(), str(states))
+        dv.BLIND_MAX_MS = old
+        dv.wait_ms = 2000
+    wait_until(lambda: dv.state == "fullpage", cb)
+
+
 def finish():
     print()
     for name, ok, detail in results:
@@ -627,6 +693,6 @@ def timeout():
     finish()
 
 
-QTimer.singleShot(120000, timeout)
+QTimer.singleShot(180000, timeout)
 run_next()
 sys.exit(app.exec())

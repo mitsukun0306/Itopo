@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト15: Cloudflare つきサイトの案件</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<h1>テスト15: Cloudflare つきログインしているときだけボタンが出る案件</h1>
+<div class="noise">ここは隠れるはずの部分です</div>
+<div id="slot"><a href="/cf-login.html">ログイン</a></div>
+<script>
+if (document.cookie.split("; ").includes("loggedin5=1")) {
+  document.getElementById("slot").innerHTML =
+    "<a id=\"get-btn\" href=\"http://127.0.0.1:8765/partner.html\">ポイント獲得（外部へ）</a>";
+}
+</script>
+</body></html>

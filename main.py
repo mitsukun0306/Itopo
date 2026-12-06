@@ -44,11 +44,19 @@ CAPTCHA_JS_COMMON = r"""
     const CAPTCHA_TOKEN_SEL = 'textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"], '
         + 'input[name="cf-turnstile-response"]';
     function captchaEls() {
-        return [...document.querySelectorAll(CAPTCHA_SEL)].filter(e => {
+        const els = [...document.querySelectorAll(CAPTCHA_SEL)].filter(e => {
             if (e.closest('.grecaptcha-badge') || e.getAttribute('data-size') === 'invisible') return false;
             const r = e.getBoundingClientRect();
             return r.width > 0 && r.height > 0;
         });
+        // Turnstile は部品を見えない場所（shadow DOM）に描くことがある。応答用の隠し欄の親を部品とみなす
+        for (const inp of document.querySelectorAll('input[name="cf-turnstile-response"]')) {
+            const box = inp.parentElement;
+            if (!box || els.some(e => e.contains(box) || box.contains(e))) continue;
+            const r = box.getBoundingClientRect();
+            if (r.width > 0 && r.height >= 40) { box.setAttribute('data-captcha-target', '1'); els.push(box); }
+        }
+        return els;
     }
     function captchaSolved() {
         return [...document.querySelectorAll(CAPTCHA_TOKEN_SEL)].some(e => e.value);
@@ -73,7 +81,8 @@ CAPTCHA_SHOW_JS = r"""
         body { background: #f0f0f0 !important; }
         .g-recaptcha, .g-recaptcha *, .h-captcha, .h-captcha *, .cf-turnstile, .cf-turnstile *,
         [data-sitekey], [data-sitekey] *, iframe[src*="recaptcha"], iframe[src*="hcaptcha.com"],
-        iframe[src*="challenges.cloudflare.com"] { visibility: visible !important; pointer-events: auto !important; }
+        iframe[src*="challenges.cloudflare.com"], [data-captcha-target], [data-captcha-target] *
+            { visibility: visible !important; pointer-events: auto !important; }
         .grecaptcha-badge, .grecaptcha-badge * { visibility: hidden !important; }
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -375,6 +384,8 @@ LOGIN_FILL_JS_TEMPLATE = r"""
         }
         return null;
     }
+    // ログイン画面の前に Cloudflare の確認画面が出た: ユーザーに確認してもらう
+    if (cfChallengePage()) return 'captcha';
     const pass = find(PASS_SEL, ['input[type=password]']);
     const user = find(USER_SEL, [
         'input[type=email]', 'input[autocomplete=username]', 'input[name*=mail i]', 'input[id*=mail i]',
@@ -573,6 +584,10 @@ class DetailWebView(QWidget):
         blind_lay.addWidget(self.blind_progress, 0, Qt.AlignCenter)
         blind_lay.addStretch()
         self.blind_enabled = True  # 管理者がユーザーごとにオフにできる
+        # 目隠しが長く続いたら（ロボット確認などで止まっている）、ページ全体を見せて操作できるようにする
+        self._blind_watchdog = QTimer(self)
+        self._blind_watchdog.setSingleShot(True)
+        self._blind_watchdog.timeout.connect(self._on_blind_too_long)
         self._update_blind("")
 
         self.wait_ms = 15000  # ボタンが後から出るのを待つ時間
@@ -601,6 +616,7 @@ class DetailWebView(QWidget):
         self._otp_timer.setInterval(1000)
         self._otp_timer.timeout.connect(self._check_otp)
         self._otp_waited = 0
+        self._post_captcha = False
         self._skip_captcha = False
         self._opener_clicked = False
         self._captcha_waited = 0
@@ -622,13 +638,24 @@ class DetailWebView(QWidget):
     def _update_blind(self, state: str):
         """切り抜きが終わるまで（found）と、ボタンが出なかったときはページを目隠しする"""
         if not self.blind_enabled or state in ("found", "fullpage", "qr", "captcha", "otp"):
+            self._blind_watchdog.stop()
             self.blind.hide()
             return
+        if state in ("notfound", "login_failed"):
+            self._blind_watchdog.stop()  # 止まった状態（「ログインする」で全体を見られる）
+        else:
+            self._blind_watchdog.start(self.BLIND_MAX_MS)
         self.blind_label.setText(self._BLIND_TEXT.get(state, "獲得ボタンを準備しています…"))
         self.blind_progress.setVisible(state not in ("notfound", "login_failed"))
         self.blind.setGeometry(self.view.geometry())
         self.blind.show()
         self.blind.raise_()
+
+    BLIND_MAX_MS = 60000
+
+    def _on_blind_too_long(self):
+        if self.blind.isVisible() and self.state in ("loading", "logging_in"):
+            self.show_full_page()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -702,7 +729,17 @@ class DetailWebView(QWidget):
             self._login_waited = 0
             self._try_fill()
             return
-        if self._login_phase in ("submitted", "captcha", "otp"):
+        if self._login_phase == "captcha":
+            # ロボット確認の後に画面が移った。ログイン画面ならまだ入力・送信していないので続きを行う。
+            # 入力欄が無ければ（サイトが自分で送信した）送信後として扱う
+            self._captcha_timer.stop()
+            self._login_phase = "fill"
+            self._post_captcha = True
+            self._login_waited = 0
+            self._set_state("logging_in")
+            self._try_fill()
+            return
+        if self._login_phase in ("submitted", "otp"):
             # 送信後（またはロボット確認の後にサイトが自分で送信した）の画面に移った
             self._captcha_timer.stop()
             self._otp_timer.stop()
@@ -772,6 +809,7 @@ class DetailWebView(QWidget):
 
     def _start_login(self, info: dict):
         self._login_info = info
+        self._post_captcha = False
         self._skip_captcha = False
         self._opener_clicked = False
         self._login_phase = "fill"
@@ -804,6 +842,9 @@ class DetailWebView(QWidget):
                 QTimer.singleShot(800, self._try_fill)
             elif result == "captcha":
                 self._start_captcha()
+            elif result == "nofield" and self._post_captcha and self._login_waited >= 3000:
+                self._login_phase = "submitted"  # ロボット確認の後にサイトが自分で送信した
+                self._after_submit_check(0)
             elif result == "submitted":
                 self._login_phase = "submitted"
                 self._login_timer.start(self.LOGIN_SUBMIT_WAIT_MS)
@@ -1033,6 +1074,8 @@ def profile_for(client: ApiClient) -> QWebEngineProfile:
         storage.mkdir(parents=True, exist_ok=True)
         profile = QWebEngineProfile("itopo-" + key, QApplication.instance())
         profile.setPersistentStoragePath(str(storage))
+        # 「QtWebEngine」と名乗ると Cloudflare などのロボット確認が通らず繰り返すことがあるので、通常の Chrome として名乗る
+        profile.setHttpUserAgent(re.sub(r"\s*QtWebEngine/\S+", "", profile.httpUserAgent()))
         profile.setCachePath(str(storage / "cache"))
         profile.setPersistentCookiesPolicy(
             QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
