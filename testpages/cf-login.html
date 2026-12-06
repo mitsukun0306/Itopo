@@ -7,7 +7,9 @@
 const root = document.getElementById("root");
 if (!document.cookie.split("; ").includes("cfpass5=1")) {
   document.title = "Just a moment...";
-  root.innerHTML = '<div id="challenge-stage"><p>接続が安全であることを確認しています</p><button id="cf-ok">確認</button></div>';
+  root.innerHTML = '<div id="challenge-stage"><p class="noise">接続が安全であることを確認しています</p>'
+    + '<div id="cf-widget" style="width:300px;height:65px;border:1px solid #ccc">'
+    + '<input type="hidden" name="cf-turnstile-response"><button id="cf-ok">確認</button></div></div>';
   document.getElementById("cf-ok").addEventListener("click", () => {
     document.cookie = "cfpass5=1; path=/";
     location.reload();

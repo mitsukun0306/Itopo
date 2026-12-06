@@ -509,8 +509,9 @@ def _():
 @step
 def _():
     wait_js(CAPTCHA_STATE_JS, lambda st: st.get("stage") == "visible",
-            lambda st: check("テスト10: 確認画面の中身が見える（目隠しされない）",
-                             st.get("stage") == "visible" and not dv.blind.isVisible(), str(st)))
+            lambda st: check("テスト10: 確認画面ではロボット確認の部品だけが見える（目隠しされない）",
+                             st.get("stage") == "visible" and st.get("noise") == "hidden"
+                             and not dv.blind.isVisible(), str(st)))
 
 @step
 def _():
@@ -649,8 +650,9 @@ def _():
     def challenge():
         def got(r):
             st = json.loads(r) if r else {}
-            check("テスト15: ログイン画面の前の Cloudflare 確認画面が見える（目隠しされない）",
-                  dv.state == "captcha" and st.get("stage") == "visible" and not dv.blind.isVisible(),
+            check("テスト15: ログイン画面の前の Cloudflare 確認画面で、確認の部品だけが見える",
+                  dv.state == "captcha" and st.get("stage") == "visible" and st.get("noise") == "hidden"
+                  and not dv.blind.isVisible(),
                   str((states, st)))
             dv.page.runJavaScript("document.getElementById('cf-ok').click()")
             states.clear()

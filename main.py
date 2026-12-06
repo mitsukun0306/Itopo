@@ -49,12 +49,17 @@ CAPTCHA_JS_COMMON = r"""
             const r = e.getBoundingClientRect();
             return r.width > 0 && r.height > 0;
         });
-        // Turnstile は部品を見えない場所（shadow DOM）に描くことがある。応答用の隠し欄の親を部品とみなす
+        // Turnstile は部品を見えない場所（shadow DOM）に描くことがある（Cloudflare の確認画面も同じ）。
+        // 応答用の隠し欄の近くで、部品の大きさがある要素を部品とみなす
         for (const inp of document.querySelectorAll('input[name="cf-turnstile-response"]')) {
-            const box = inp.parentElement;
-            if (!box || els.some(e => e.contains(box) || box.contains(e))) continue;
-            const r = box.getBoundingClientRect();
-            if (r.width > 0 && r.height >= 40) { box.setAttribute('data-captcha-target', '1'); els.push(box); }
+            let box = inp.parentElement;
+            for (let i = 0; box && i < 3; i++, box = box.parentElement) {
+                const r = box.getBoundingClientRect();
+                if (r.width > 0 && r.height >= 40 && r.height < 400) break;
+            }
+            if (!box || box === document.body || els.some(e => e.contains(box) || box.contains(e))) continue;
+            box.setAttribute('data-captcha-target', '1');
+            els.push(box);
         }
         return els;
     }
@@ -65,32 +70,40 @@ CAPTCHA_JS_COMMON = r"""
         return /just a moment|しばらくお待ちください/i.test(document.title)
             || !!document.querySelector('#challenge-form, #challenge-stage, [id^="cf-chl"]');
     }
+    // ロボット確認の部品だけを表示する（他は隠す）。部品がまだ描かれていなければ灰色のまま待つ。
+    // allowPage のときは、部品が見つからなければページ全体を見せる（止まったままにしないため）
+    function cutoutCaptcha(allowPage) {
+        const els = captchaEls();
+        const old = document.getElementById('__cutout_style');
+        if (!els.length && allowPage) { if (old) old.remove(); return 'page'; }
+        if (!old || old.dataset.kind !== 'captcha') {
+            if (old) old.remove();
+            const style = document.createElement('style');
+            style.id = '__cutout_style';
+            style.dataset.kind = 'captcha';
+            style.innerHTML = `
+                body * { visibility: hidden !important; pointer-events: none !important; }
+                html, body { background: #f0f0f0 !important; }
+                .g-recaptcha, .g-recaptcha *, .h-captcha, .h-captcha *, .cf-turnstile, .cf-turnstile *,
+                [data-sitekey], [data-sitekey] *, iframe[src*="recaptcha"], iframe[src*="hcaptcha.com"],
+                iframe[src*="challenges.cloudflare.com"], [data-captcha-target], [data-captcha-target] *
+                    { visibility: visible !important; pointer-events: auto !important; }
+                .grecaptcha-badge, .grecaptcha-badge * { visibility: hidden !important; }
+            `;
+            (document.head || document.documentElement).appendChild(style);
+        }
+        if (els.length && !window.__captchaScrolled) {
+            els[0].scrollIntoView({block: 'center', inline: 'center'});
+            window.__captchaScrolled = true;
+        }
+        return els.length ? 'shown' : 'waiting';
+    }
 """
 
 # ロボット確認の部品だけを表示する（ID・パスワード欄などは隠す）
-CAPTCHA_SHOW_JS = r"""
-(function() {
-""" + CAPTCHA_JS_COMMON + r"""
-    const old = document.getElementById('__cutout_style');
-    if (old) old.remove();
-    if (cfChallengePage()) return 'page';   // ページ全体が確認画面ならそのまま見せる
-    const style = document.createElement('style');
-    style.id = '__cutout_style';
-    style.innerHTML = `
-        body * { visibility: hidden !important; pointer-events: none !important; }
-        body { background: #f0f0f0 !important; }
-        .g-recaptcha, .g-recaptcha *, .h-captcha, .h-captcha *, .cf-turnstile, .cf-turnstile *,
-        [data-sitekey], [data-sitekey] *, iframe[src*="recaptcha"], iframe[src*="hcaptcha.com"],
-        iframe[src*="challenges.cloudflare.com"], [data-captcha-target], [data-captcha-target] *
-            { visibility: visible !important; pointer-events: auto !important; }
-        .grecaptcha-badge, .grecaptcha-badge * { visibility: hidden !important; }
-    `;
-    (document.head || document.documentElement).appendChild(style);
-    const c = captchaEls()[0];
-    if (c) c.scrollIntoView({block: 'center', inline: 'center'});
-    return 'shown';
-})()
-"""
+def captcha_show_js(allow_page: bool) -> str:
+    return "(function() {\n" + CAPTCHA_JS_COMMON + "\n    return cutoutCaptcha(%s);\n})()" % json.dumps(allow_page)
+
 
 # ロボット確認が済んだか（済んだ／消えたなら 'ready'）
 CAPTCHA_CHECK_JS = r"""
@@ -300,10 +313,16 @@ MASK_JS_TEMPLATE = r"""
 
     // ---- Cloudflare などの「ロボット確認」画面（ページ全体）ならそのまま見せてユーザーに確認してもらう ----
     function showChallenge() {
-        const st = document.getElementById(STYLE_ID);
-        if (st) st.remove();
         clearTimeout(window.__cutoutTimer);   // 確認中は「見つからない」にしない
         window.__cutoutState = 'captcha';
+        // 確認の部品だけを切り抜く（描かれるまで少し待つ。15秒たっても見つからなければページ全体を見せる）
+        const t0 = Date.now();
+        cutoutCaptcha(false);
+        clearInterval(window.__captchaTimer);
+        window.__captchaTimer = setInterval(() => {
+            if (!cfChallengePage()) { clearInterval(window.__captchaTimer); return; }
+            cutoutCaptcha(Date.now() - t0 > 15000);
+        }, 500);
     }
 
     // ---- 獲得ボタンを探す ----
@@ -356,6 +375,7 @@ UNMASK_JS = """
     clearTimeout(window.__cutoutTimer);
     if (window.__qrObserver) { window.__qrObserver.disconnect(); window.__qrObserver = null; }
     clearInterval(window.__qrTimer);
+    clearInterval(window.__captchaTimer);
     const style = document.getElementById('__cutout_style');
     if (style) style.remove();
     window.__cutoutState = 'off';
@@ -929,7 +949,7 @@ class DetailWebView(QWidget):
         """ID・パスワードを入れた状態で、ロボット確認の部品だけを見せてユーザーに確認してもらう"""
         self._login_phase = "captcha"
         self._captcha_waited = 0
-        self.page.runJavaScript(CAPTCHA_SHOW_JS)
+        self.page.runJavaScript(captcha_show_js(False))
         self._set_state("captcha")
         self._captcha_timer.start()
 
@@ -944,6 +964,9 @@ class DetailWebView(QWidget):
             return
 
         def got(result):
+            if result != "ready" and self._login_phase == "captcha":
+                # 部品が描き直されても切り抜きを保つ（15秒たっても部品が無ければページ全体を見せる）
+                self.page.runJavaScript(captcha_show_js(self._captcha_waited > 15000))
             if result == "ready" and self._login_phase == "captcha":
                 self._captcha_timer.stop()
                 self._skip_captcha = True  # 確認済みなので送信する
