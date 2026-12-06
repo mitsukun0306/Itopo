@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト11: ログインがポップアップで開くサイト</title><link rel="stylesheet" href="/_style.css">
+<style>#modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.5); } #modal .box { background:#fff; width:320px; margin:80px auto; padding:16px; }</style></head>
+<body>
+<header><button id="open-login" type="button">ログイン</button></header>
+<h1>テスト11: ログインがポップアップ（URLが変わらない）で、ログイン中だけボタンが出る案件</h1>
+<div class="noise">ここは隠れるはずの部分です</div>
+<div id="slot"></div>
+<div id="modal"><div class="box">
+  <form id="login-form">
+    <p><input type="email" name="email" placeholder="メールアドレス"></p>
+    <p><input type="password" name="password" placeholder="パスワード"></p>
+    <p><button type="submit">ログイン</button></p>
+  </form>
+</div></div>
+<script>
+function render() {
+  if (document.cookie.split("; ").includes("loggedin3=1")) {
+    document.getElementById("open-login").style.display = "none";
+    document.getElementById("slot").innerHTML = "<a id=\"get-btn\" href=\"http://127.0.0.1:8765/partner.html\">ポイント獲得（外部へ）</a>";
+  }
+}
+document.getElementById("open-login").addEventListener("click", () => {
+  setTimeout(() => { document.getElementById("modal").style.display = "block"; }, 300);
+});
+document.getElementById("login-form").addEventListener("submit", (e) => {
+  e.preventDefault();   // 画面は移らず、ポップアップが閉じるだけ（URLも変わらない）
+  const f = e.target;
+  if (f.email.value === "taro@example.jp" && f.password.value === "point-pass") {
+    setTimeout(() => {
+      document.cookie = "loggedin3=1; path=/";
+      document.getElementById("modal").style.display = "none";
+      render();
+    }, 400);
+  }
+});
+render();
+</script>
+</body></html>

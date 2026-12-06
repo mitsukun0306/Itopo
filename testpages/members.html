@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト6: ログインが必要な案件</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<h1>テスト6: ログインしているときだけ獲得ボタンが出る案件</h1>
+<div class="noise">ここは隠れるはずの部分です</div>
+<div id="slot"></div>
+<script>
+if (document.cookie.split("; ").includes("loggedin=1")) {
+  document.getElementById("slot").innerHTML =
+    "<a id=\"get-btn\" href=\"/go.html\" target=\"_blank\">ポイント獲得（外部へ）</a>";
+} else {
+  // 未ログインだと案件ページではなくトップページへ転送されるサイトの再現
+  location.replace("/toppage.html");
+}
+</script>
+</body></html>

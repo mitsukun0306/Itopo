@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト9: ロボット確認つきサイトの案件</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<h1>テスト9: ログインしているときだけ獲得ボタンが出る案件（ログインにロボット確認あり）</h1>
+<div class="noise">ここは隠れるはずの部分です</div>
+<div id="slot"></div>
+<script>
+if (document.cookie.split("; ").includes("loggedin2=1")) {
+  document.getElementById("slot").innerHTML = "<a id=\"get-btn\" href=\"http://127.0.0.1:8765/partner.html\">ポイント獲得（外部へ）</a>";
+} else {
+  location.replace("/toppage.html");
+}
+</script>
+</body></html>

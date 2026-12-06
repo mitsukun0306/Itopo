@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>クリック計測（テスト）</title></head>
+<body>
+<p>ポイントサイトのクリック計測ページの代わりです。ログイン状態を見て提携先へ移動します。</p>
+<script>
+// 本物のポイントサイトはここでログイン中の会員のクリックを記録してから広告主（別サイト）へ移動する
+const via = document.cookie.split("; ").includes("loggedin=1") ? "loggedin" : "guest";
+location.replace("http://127.0.0.1:8765/partner.html?via=" + via);
+</script>
+</body></html>

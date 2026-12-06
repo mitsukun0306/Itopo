@@ -2,5 +2,6 @@
   {"name": "テスト1: 後から表示されるボタン", "url": "http://site.localhost:8765/late.html", "selector": "#get-btn"},
   {"name": "テスト2: 別タブで開くリンク", "url": "http://site.localhost:8765/blank.html", "selector": "#get-btn"},
   {"name": "テスト3: サブドメインへ移動", "url": "http://site.localhost:8765/subdomain.html", "selector": "#get-btn"},
-  {"name": "テスト4: 別ドメインの案件（切り替え確認）", "url": "http://127.0.0.1:8765/other.html", "selector": "#get-btn"}
+  {"name": "テスト4: 別ドメインの案件（切り替え確認）", "url": "http://127.0.0.1:8765/other.html", "selector": "#get-btn"},
+  {"name": "テスト5: ボタンが無い（未ログイン）", "url": "http://site.localhost:8765/nobutton.html", "selector": "#get-btn"}
 ]

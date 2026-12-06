@@ -1,24 +1,25 @@
 import json
 
 import main
-from main import Offer
+from api_client import Offer
 
 
-def test_load_returns_empty_when_file_missing(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "DATA_FILE", tmp_path / "offers.json")
-    assert main.load_offers() == []
+def test_offer_from_dict_ignores_unknown_keys():
+    o = Offer.from_dict({"id": 3, "name": "A", "url": "https://a.jp/", "selector": "#b", "extra": 1})
+    assert o == Offer(name="A", url="https://a.jp/", selector="#b", id=3)
+    assert "id" not in o.to_payload()
 
 
-def test_save_and_load_roundtrip(tmp_path, monkeypatch):
+def test_load_old_offers_json(tmp_path):
     path = tmp_path / "offers.json"
-    monkeypatch.setattr(main, "DATA_FILE", path)
-    offers = [
-        Offer(name="テスト案件", url="https://example.co.jp/", selector="#get-btn"),
-        Offer(name="B", url="https://example.com/", selector=".btn > a"),
-    ]
-    main.save_offers(offers)
+    path.write_text(json.dumps([
+        {"name": "テスト案件", "url": "https://example.co.jp/", "selector": "#get-btn"},
+    ], ensure_ascii=False), encoding="utf-8")
+    offers = main.load_offers_json(path)
+    assert offers == [Offer(name="テスト案件", url="https://example.co.jp/", selector="#get-btn")]
+    assert offers[0].reward == "" and offers[0].id is None
 
-    assert main.load_offers() == offers
-    # 日本語がエスケープされずに保存されること
-    assert "テスト案件" in path.read_text(encoding="utf-8")
-    assert json.loads(path.read_text(encoding="utf-8"))[0]["selector"] == "#get-btn"
+
+def test_testpages_offers_json_is_loadable():
+    offers = main.load_offers_json(main.Path(__file__).resolve().parent.parent / "testpages" / "offers.json")
+    assert len(offers) == 5 and all(o.selector for o in offers)

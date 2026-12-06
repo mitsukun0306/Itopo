@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>ログイン</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<div id="root"></div>
+<script>
+// テスト15: ログイン画面の前に Cloudflare の確認画面が出て、ログイン欄にも Turnstile（shadow DOM 内）がある
+const root = document.getElementById("root");
+if (!document.cookie.split("; ").includes("cfpass5=1")) {
+  document.title = "Just a moment...";
+  root.innerHTML = '<div id="challenge-stage"><p class="noise">接続が安全であることを確認しています</p>'
+    + '<div id="cf-widget" style="width:300px;height:65px;border:1px solid #ccc">'
+    + '<input type="hidden" name="cf-turnstile-response"><button id="cf-ok">確認</button></div></div>';
+  document.getElementById("cf-ok").addEventListener("click", () => {
+    document.cookie = "cfpass5=1; path=/";
+    location.reload();
+  });
+} else {
+  root.innerHTML = `
+    <h1>ログイン（Turnstile あり）</h1>
+    <p class="noise">ここは隠れるはずの部分です</p>
+    <form id="login-form">
+      <p><input type="email" name="email" id="email" placeholder="メールアドレス"></p>
+      <p><input type="password" name="password" placeholder="パスワード"></p>
+      <div id="ts" style="width:300px;height:65px"><input type="hidden" name="cf-turnstile-response" id="cf-chl-widget-x1_response" value=""></div>
+      <p><button type="submit">ログイン</button></p>
+      <p id="error" style="color:red"></p>
+    </form>`;
+  // 本物の Turnstile と同じく、部品は閉じた shadow DOM の中に描く（外からはクラス名も iframe も見えない）
+  const shadow = document.getElementById("ts").attachShadow({mode: "closed"});
+  shadow.innerHTML = '<div style="border:1px solid #ccc;height:61px;display:flex;align-items:center;padding:0 8px">'
+    + '<button id="human">人間であることを確認します</button></div>';
+  window.__solveTurnstile = () => { document.querySelector("[name=cf-turnstile-response]").value = "token"; };
+  shadow.getElementById("human").addEventListener("click", window.__solveTurnstile);
+  document.getElementById("login-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (!f["cf-turnstile-response"].value) { document.getElementById("error").textContent = "確認してください"; return; }
+    if (f.email.value === "taro@example.jp" && f.password.value === "point-pass") {
+      document.cookie = "loggedin5=1; path=/";
+      location.href = "/landing.html";
+    }
+  });
+}
+</script>
+</body></html>

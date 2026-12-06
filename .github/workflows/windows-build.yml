@@ -1,0 +1,75 @@
+# Windows 版アプリ（Itopo.exe）を GitHub 上で自動で作り、ダウンロード用のリリースに置く。
+# - main や作業ブランチに push されたとき、または Actions 画面の「Run workflow」ボタンで動く
+# - テスト → exe 化 → exe の起動確認 → zip 化 → リリース作成 の順に進み、途中で失敗したらリリースは作らない
+name: Windows版をビルド
+
+on:
+  push:
+    branches: [main, claude/project-thread-3vbo80]
+    paths-ignore: ["README.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"  # 日本語の表示で止まらないように
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 必要なものを入れる
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt pyinstaller
+
+      - name: 自動テスト
+        run: pytest -q
+
+      - name: アプリを動かして確認（スモークテスト）
+        timeout-minutes: 5
+        continue-on-error: true  # 結果は記録するが、ビルド機の画面環境による失敗で配布を止めない（exe の起動確認は下で必須）
+        run: python tools/smoke_test.py
+
+      - name: exe を作る
+        run: pyinstaller --noconfirm --windowed --name Itopo main.py
+
+      - name: 作った exe が起動するか確認
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\Itopo\Itopo.exe" `
+                -ArgumentList "--self-test", "https://itopo-server.onrender.com/healthz" -Wait -PassThru
+          Write-Host "exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: zip にまとめる
+        shell: pwsh
+        run: Compress-Archive -Path dist\Itopo -DestinationPath Itopo-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Itopo-windows
+          path: Itopo-windows.zip
+
+      - name: ダウンロード用のリリースを作る
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "build-${{ github.run_number }}"
+          $notes = "Itopo-windows.zip をダウンロードして展開し、Itopo フォルダの中の Itopo.exe をダブルクリックしてください。`n`nブランチ: ${{ github.ref_name }} / コミット: ${{ github.sha }}"
+          gh release create $tag Itopo-windows.zip --target "${{ github.sha }}" --title "いとPO Windows版（ビルド ${{ github.run_number }}）" --notes $notes --latest

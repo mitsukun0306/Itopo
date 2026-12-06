@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト8: QRコード型の案件</title><link rel="stylesheet" href="/_style.css">
+<style>
+  #modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.5); }
+  #modal .box { background: #fff; width: 320px; margin: 80px auto; padding: 16px; text-align: center; }
+</style></head>
+<body>
+<h1>テスト8: 「プレイして稼ぐ」を押すとQRコードが出る案件</h1>
+<img class="noise logo" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'/%3E" width="120" height="120" alt="ロゴ（QRではない）">
+<div class="noise">ここは隠れるはずの部分です</div>
+<button id="get-btn"><span class="label">プレイして稼ぐ</span></button>
+<div id="modal"><div class="box">
+  <p class="noise">QRの説明文（隠れるはず）</p>
+  <div id="qr-slot"></div>
+</div></div>
+<script>
+document.getElementById("get-btn").addEventListener("click", () => {
+  document.getElementById("modal").style.display = "block";
+  setTimeout(() => {   // QRコードは少し遅れて描かれる想定
+    document.getElementById("qr-slot").innerHTML =
+      '<svg id="qr-code" width="200" height="200" viewBox="0 0 4 4"><rect width="2" height="2"/><rect x="2" y="2" width="2" height="2"/></svg>';
+  }, 600);
+});
+</script>
+</body></html>

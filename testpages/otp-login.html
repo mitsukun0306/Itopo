@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>テスト14: 確認コードが必要なログイン画面</title><link rel="stylesheet" href="/_style.css"></head>
+<body>
+<h1>ログイン（確認コードつき）</h1>
+<div class="noise">ここは隠れるはずの部分です</div>
+<form id="login-form">
+  <p><input type="email" id="email" name="email" placeholder="メールアドレス"></p>
+  <p><input type="password" name="password" placeholder="パスワード"></p>
+  <p><button type="submit">ログイン</button></p>
+</form>
+<form id="otp-form" style="display:none">
+  <p>メールに届いた6桁のコードを入力してください（テストでは 123456）</p>
+  <p><input type="text" id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code"></p>
+  <p><button type="submit" id="otp-submit">確認</button></p>
+  <p id="otp-error" style="color:red"></p>
+</form>
+<script>
+document.getElementById("login-form").addEventListener("submit", (e) => {
+  e.preventDefault();   // 画面は移らず、確認コードの入力に切り替わる
+  const f = e.target;
+  if (f.email.value === "taro@example.jp" && f.password.value === "point-pass") {
+    setTimeout(() => {
+      f.style.display = "none";
+      document.getElementById("otp-form").style.display = "block";
+    }, 300);
+  }
+});
+document.getElementById("otp-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (document.getElementById("otp").value === "123456") {
+    document.cookie = "loggedin4=1; path=/";
+    location.href = "/landing.html";
+  } else {
+    document.getElementById("otp-error").textContent = "コードが違います";
+  }
+});
+</script>
+</body></html>

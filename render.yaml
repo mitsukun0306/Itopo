@@ -1,0 +1,29 @@
+# Render の設定ファイル（Blueprint）。サーバーとデータベースをまとめて作ります。
+services:
+  - type: web
+    name: itopo-server
+    runtime: python
+    plan: free
+    buildCommand: pip install -r server/requirements.txt
+    startCommand: uvicorn server.app:create_app --factory --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: itopo-db
+          property: connectionString
+      # 最初の管理者（ユーザーがまだ1人もいないときだけ作られる）。Render の画面で入力する
+      # ポイントサイトのログイン情報を暗号化する鍵。消すと登録済みのログイン情報が読めなくなる
+      - key: ITOPO_SECRET_KEY
+        generateValue: true
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+
+databases:
+  - name: itopo-db
+    plan: basic-256mb
+    databaseName: itopo
