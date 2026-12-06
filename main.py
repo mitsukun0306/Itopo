@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage
@@ -459,6 +459,9 @@ _SECOND_LEVEL_SUFFIXES = {
 
 QR_IMAGE_MAX_BYTES = 2 * 1024 * 1024
 _IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp"}
+
+
+OFFER_STATUS = {"todo": "未着手", "in_progress": "進行中", "done": "完了"}
 
 
 def image_file_to_data_url(path: str) -> str:
@@ -1343,7 +1346,11 @@ class UserWindow(_SessionWindow):
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(self.header(f"{client.user.display_name} さん"))
+        header = self.header(f"{client.user.display_name} さん")
+        self.balance_label = QLabel()
+        header.layout().insertWidget(1, self.balance_label)
+        self._show_balance()
+        root.addWidget(header)
 
         splitter = QSplitter(Qt.Horizontal)
         sidebar = QWidget()
@@ -1375,7 +1382,15 @@ class UserWindow(_SessionWindow):
         self.setCentralWidget(central)
         self.refresh()
 
+    def _show_balance(self):
+        self.balance_label.setText(f"　確定済残高: {self.client.user.confirmed_balance:,}")
+
     def refresh(self):
+        try:
+            busy_call(self, self.client.me)  # 管理者が変えた残高を反映する
+            self._show_balance()
+        except ApiError:
+            pass
         offers = self.api(self.client.my_offers)
         if offers is None:
             return
@@ -1453,6 +1468,12 @@ class OfferDialog(QDialog):
             lambda _: self.qr_edit.setEnabled(self.mode_combo.currentData() == "qr"))
         self.qr_edit.setEnabled(self.mode_combo.currentData() == "qr")
         form.addRow("案件の種類:", self.mode_combo)
+        self.status_combo = QComboBox()
+        for key, label in OFFER_STATUS.items():
+            self.status_combo.addItem(label, key)
+            if offer and offer.status == key:
+                self.status_combo.setCurrentIndex(self.status_combo.count() - 1)
+        form.addRow("状態:", self.status_combo)
         form.addRow("QRコードのセレクタ:", self.qr_edit)
         # 代替: 登録したQR画像をそのまま表示（サイトを読み込まない）
         self._qr_image = offer.qr_image if offer else ""
@@ -1524,6 +1545,7 @@ class OfferDialog(QDialog):
             qr_selector=self.qr_edit.text().strip() if self.mode_combo.currentData() == "qr" else "",
             qr_image=self._qr_image,
             qr_image_enabled=self.qr_image_check.isChecked() and bool(self._qr_image),
+            status=self.status_combo.currentData(),
         )
 
 
@@ -1555,6 +1577,11 @@ class UserDialog(QDialog):
         form.addRow("権限:", self.role_combo)
         form.addRow("パスワード:", self.password_edit)
         form.addRow("", self.blind_check)
+        self.balance_spin = QSpinBox()
+        self.balance_spin.setRange(0, 2_000_000_000)
+        self.balance_spin.setGroupSeparatorShown(True)
+        self.balance_spin.setValue(user.confirmed_balance if user else 0)
+        form.addRow("確定済残高:", self.balance_spin)
         if user:
             form.addRow("", self.active_check)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -1766,7 +1793,7 @@ class AdminWindow(_SessionWindow):
         lay.addLayout(self._buttons(
             ("＋ 案件を追加", self.add_offer), ("編集", self.edit_offer), ("削除", self.delete_offer),
             ("プレビュー", self.preview_offer), ("offers.json から取り込み", self.import_offers)))
-        self.offer_table = _table(["ID", "案件名", "報酬", "種類", "URL"])
+        self.offer_table = _table(["ID", "案件名", "報酬", "種類", "状態", "URL"])
         self.offer_table.doubleClicked.connect(self.edit_offer)
         lay.addWidget(self.offer_table)
         return w
@@ -1775,7 +1802,7 @@ class AdminWindow(_SessionWindow):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.addLayout(self._buttons(("＋ ユーザーを追加", self.add_user), ("編集", self.edit_user)))
-        self.user_table = _table(["ID", "ユーザー名", "表示名", "権限", "状態", "目隠し"])
+        self.user_table = _table(["ID", "ユーザー名", "表示名", "権限", "状態", "目隠し", "確定済残高"])
         self.user_table.doubleClicked.connect(self.edit_user)
         lay.addWidget(self.user_table)
         return w
@@ -1795,6 +1822,12 @@ class AdminWindow(_SessionWindow):
         self.assign_save = QPushButton("割り振りを保存")
         self.assign_save.clicked.connect(self.save_assignments)
         right.addWidget(self.assign_save)
+        self.auto_assign_btn = QPushButton("自動割り振り（未割り振りの案件を均等に）")
+        self.auto_assign_btn.setToolTip(
+            "誰にも割り振っていない「未着手」の案件を、一般ユーザーに均等に割り振ります。\n"
+            "進行中・完了の案件と、ユーザー名「test」は対象外です。")
+        self.auto_assign_btn.clicked.connect(self.auto_assign)
+        left.addWidget(self.auto_assign_btn)
         lay.addLayout(left, 1)
         lay.addLayout(right, 2)
         return w
@@ -1831,14 +1864,15 @@ class AdminWindow(_SessionWindow):
 
         self.offer_table.setRowCount(len(offers))
         for r, o in enumerate(offers):
-            for c, v in enumerate([str(o.id), o.name, o.reward, ("QR画像（代替）" if o.qr_image_enabled else "QRコード" if o.mode == "qr" else "ブラウザ"), o.url]):
+            for c, v in enumerate([str(o.id), o.name, o.reward, ("QR画像（代替）" if o.qr_image_enabled else "QRコード" if o.mode == "qr" else "ブラウザ"),
+                                   OFFER_STATUS.get(o.status, o.status), o.url]):
                 self.offer_table.setItem(r, c, QTableWidgetItem(v))
 
         self.user_table.setRowCount(len(users))
         for r, u in enumerate(users):
             vals = [str(u.id), u.username, u.display_name,
                     "管理者" if u.is_admin else "一般", "有効" if u.active else "無効",
-                    "オン" if u.blind_enabled else "オフ"]
+                    "オン" if u.blind_enabled else "オフ", f"{u.confirmed_balance:,}"]
             for c, v in enumerate(vals):
                 self.user_table.setItem(r, c, QTableWidgetItem(v))
 
@@ -1948,8 +1982,13 @@ class AdminWindow(_SessionWindow):
         user = self.api(self.client.create_user, dlg.username_edit.text().strip(),
                         dlg.password_edit.text(), dlg.display_edit.text().strip(),
                         dlg.role_combo.currentData())
-        if user and not dlg.blind_check.isChecked():
-            user = self.api(self.client.update_user, user.id, blind_enabled=False)
+        extra = {}
+        if not dlg.blind_check.isChecked():
+            extra["blind_enabled"] = False
+        if dlg.balance_spin.value():
+            extra["confirmed_balance"] = dlg.balance_spin.value()
+        if user and extra:
+            user = self.api(self.client.update_user, user.id, **extra)
         if user:
             self.reload()
 
@@ -1963,7 +2002,8 @@ class AdminWindow(_SessionWindow):
         changes = {"display_name": dlg.display_edit.text().strip(),
                    "role": dlg.role_combo.currentData(),
                    "active": dlg.active_check.isChecked(),
-                   "blind_enabled": dlg.blind_check.isChecked()}
+                   "blind_enabled": dlg.blind_check.isChecked(),
+                   "confirmed_balance": dlg.balance_spin.value()}
         if dlg.password_edit.text():
             changes["password"] = dlg.password_edit.text()
         if self.api(self.client.update_user, user.id, **changes):
@@ -1989,6 +2029,29 @@ class AdminWindow(_SessionWindow):
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if o.id in assigned else Qt.Unchecked)
             self.assign_offers.addItem(it)
+
+    def auto_assign(self):
+        if QMessageBox.question(
+                self, "自動割り振り",
+                "誰にも割り振っていない「未着手」の案件を、一般ユーザーに均等に割り振ります。\n"
+                "（進行中・完了の案件と、ユーザー名「test」は対象外）\n\n実行しますか？") != QMessageBox.Yes:
+            return
+        result = self.api(self.client.auto_assign)
+        if result is None:
+            return
+        assigned = result.get("assigned", [])
+        if not assigned:
+            QMessageBox.information(self, "自動割り振り",
+                                    result.get("message") or "割り振る案件はありませんでした（未割り振りの未着手案件なし）。")
+            return
+        names = {u.id: u.display_name for u in self.users}
+        offers = {o.id: o.name for o in self.offers}
+        per_user: dict[int, list[str]] = {}
+        for a in assigned:
+            per_user.setdefault(a["user_id"], []).append(offers.get(a["offer_id"], str(a["offer_id"])))
+        lines = [f"{names.get(uid, uid)} さん: {len(v)} 件（{'、'.join(v)}）" for uid, v in per_user.items()]
+        self.reload()
+        QMessageBox.information(self, "自動割り振り", f"{len(assigned)} 件を割り振りました。\n\n" + "\n".join(lines))
 
     def save_assignments(self):
         item = self.assign_users.currentItem()

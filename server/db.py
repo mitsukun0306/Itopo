@@ -24,6 +24,8 @@ users = Table(
     Column("active", Boolean, nullable=False, default=True),
     # 案件ページの読み込み中やログイン中に、ボタン部分を目隠し（メッセージと進行バー）で覆うか
     Column("blind_enabled", Boolean, nullable=False, default=True, server_default=text("true")),
+    # 確定済残高（管理者が設定する）
+    Column("confirmed_balance", Integer, nullable=False, default=0, server_default=text("0")),
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
 )
 
@@ -43,6 +45,8 @@ offers = Table(
     # 代替表示: 管理者が登録したQR画像（data URL）。qr_image_enabled がオンならページを読み込まずにこの画像を見せる
     Column("qr_image", Text, nullable=False, default="", server_default=""),
     Column("qr_image_enabled", Boolean, nullable=False, default=False, server_default=text("false")),
+    # 案件の状態: "todo"（未着手） / "in_progress"（進行中） / "done"（完了）。進行中・完了は自動割り振りの対象外
+    Column("status", String(16), nullable=False, default="todo", server_default="todo"),
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
 )
 
@@ -131,6 +135,9 @@ def _migrate(engine):
     if "blind_enabled" not in ucols:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE users ADD COLUMN blind_enabled BOOLEAN NOT NULL DEFAULT TRUE"))
+    if "confirmed_balance" not in ucols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN confirmed_balance INTEGER NOT NULL DEFAULT 0"))
     cols = {c["name"] for c in inspect(engine).get_columns("offers")}
     with engine.begin() as conn:
         if "mode" not in cols:
@@ -141,6 +148,8 @@ def _migrate(engine):
             conn.execute(text("ALTER TABLE offers ADD COLUMN qr_image TEXT NOT NULL DEFAULT ''"))
         if "qr_image_enabled" not in cols:
             conn.execute(text("ALTER TABLE offers ADD COLUMN qr_image_enabled BOOLEAN NOT NULL DEFAULT FALSE"))
+        if "status" not in cols:
+            conn.execute(text("ALTER TABLE offers ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'todo'"))
     cols = {c["name"] for c in inspect(engine).get_columns("sites")}
     if "logged_out_selector" not in cols:
         with engine.begin() as conn:

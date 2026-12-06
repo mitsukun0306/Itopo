@@ -49,6 +49,7 @@ class OfferIn(BaseModel):
     qr_image: str = Field(default="", max_length=3_000_000,
                           pattern=r"^(|data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+)$")
     qr_image_enabled: bool = False
+    status: str = Field(default="todo", pattern="^(todo|in_progress|done)$")
 
     @model_validator(mode="after")
     def _image_required(self):
@@ -85,6 +86,7 @@ class UserUpdate(BaseModel):
     active: bool | None = None
     password: str | None = None
     blind_enabled: bool | None = None
+    confirmed_balance: int | None = Field(default=None, ge=0, le=2_000_000_000)
 
 
 class AssignIn(BaseModel):
@@ -93,7 +95,8 @@ class AssignIn(BaseModel):
 
 def _user_out(row) -> dict:
     return {"id": row.id, "username": row.username, "display_name": row.display_name,
-            "role": row.role, "active": bool(row.active), "blind_enabled": bool(row.blind_enabled)}
+            "role": row.role, "active": bool(row.active), "blind_enabled": bool(row.blind_enabled),
+            "confirmed_balance": row.confirmed_balance}
 
 
 def _offer_out(row) -> dict:
@@ -101,6 +104,7 @@ def _offer_out(row) -> dict:
             "conditions": row.conditions, "url": row.url, "selector": row.selector,
             "site_id": row.site_id, "mode": row.mode, "qr_selector": row.qr_selector,
             "qr_image": row.qr_image, "qr_image_enabled": bool(row.qr_image_enabled),
+            "status": row.status,
             # 未ログインの目印（アプリが案件ページで使う）。サイト未設定なら空
             "logged_out_selector": getattr(row, "logged_out_selector", None) or ""}
 
@@ -382,6 +386,8 @@ def create_app(engine=None) -> FastAPI:
             values["active"] = body.active
         if body.blind_enabled is not None:
             values["blind_enabled"] = body.blind_enabled
+        if body.confirmed_balance is not None:
+            values["confirmed_balance"] = body.confirmed_balance
         if body.password:
             _check_password(body.password)
             values["password_hash"] = hash_password(body.password)
@@ -424,7 +430,39 @@ def create_app(engine=None) -> FastAPI:
             conn.execute(insert(db.assignments), [{"user_id": user_id, "offer_id": i} for i in ids])
         return {"offer_ids": ids}
 
+    @app.post("/api/admin/auto-assign")
+    def admin_auto_assign(_=Depends(admin_user), conn=Depends(conn_dep)):
+        """まだ誰にも割り振っていない案件を、ユーザーに均等に割り振る。
+        - 対象の案件: 割り振りなし、かつ状態が「未着手」（進行中・完了は除く）
+        - 対象のユーザー: 有効な一般ユーザー（ユーザー名「test」は除く）
+        - 今の割り振り件数が少ない人から順に1件ずつ渡すので、件数がそろう"""
+        assigned_ids = select(db.assignments.c.offer_id)
+        offer_ids = [r.id for r in conn.execute(
+            select(db.offers.c.id).where(db.offers.c.status == "todo", db.offers.c.id.not_in(assigned_ids))
+            .order_by(db.offers.c.id))]
+        users = [r for r in conn.execute(select(db.users).where(
+            db.users.c.role == "user", db.users.c.active.is_(True)).order_by(db.users.c.id))
+            if r.username.strip().lower() != AUTO_ASSIGN_EXCLUDED_USER]
+        if not users:
+            return {"assigned": [], "skipped": len(offer_ids), "message": "割り振れるユーザーがいません"}
+        counts = {u.id: 0 for u in users}
+        for r in conn.execute(select(db.assignments.c.user_id, func.count().label("n"))
+                              .group_by(db.assignments.c.user_id)):
+            if r.user_id in counts:
+                counts[r.user_id] = r.n
+        result = []
+        for oid in offer_ids:
+            uid = min(counts, key=lambda k: (counts[k], k))
+            counts[uid] += 1
+            result.append({"offer_id": oid, "user_id": uid})
+        if result:
+            conn.execute(insert(db.assignments), result)
+        return {"assigned": result, "skipped": 0, "message": ""}
+
     return app
+
+
+AUTO_ASSIGN_EXCLUDED_USER = "test"  # テスト用アカウントは自動割り振りの対象外
 
 
 def _now() -> datetime:

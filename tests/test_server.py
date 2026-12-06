@@ -405,3 +405,41 @@ def test_qr_image_fallback(client, admin):
     client.put(f"/api/admin/users/{u['id']}/offers", headers=admin, json={"offer_ids": [o["id"]]})
     mine = client.get("/api/my/offers", headers=login(client, "taro", "taropass1")).json()
     assert mine[0]["qr_image_enabled"] is True and mine[0]["qr_image"] == PNG_1PX
+
+
+def test_auto_assign_evenly_skipping_test_user_and_flagged_offers(client, admin):
+    taro = make_user(client, admin, "taro")
+    hanako = make_user(client, admin, "hanako", "hanakopass1")
+    make_user(client, admin, "test", "testpass1")
+    make_user(client, admin, "boss", "bosspass1", role="admin")
+    pre = make_offer(client, admin, name="既に割り振り済み")
+    client.put(f"/api/admin/users/{taro['id']}/offers", headers=admin, json={"offer_ids": [pre["id"]]})
+    todo = [make_offer(client, admin, name=f"新{i}")["id"] for i in range(5)]
+    doing = make_offer(client, admin, name="進行中", status="in_progress")
+    done = make_offer(client, admin, name="完了", status="done")
+    assert doing["status"] == "in_progress"
+    r = client.post("/api/admin/auto-assign", headers=admin)
+    assert r.status_code == 200, r.text
+    got = r.json()["assigned"]
+    assert sorted(a["offer_id"] for a in got) == todo
+    users_got = {a["user_id"] for a in got}
+    assert users_got == {taro["id"], hanako["id"]}  # test・管理者には割り振らない
+    n_taro = len(client.get(f"/api/admin/users/{taro['id']}/offers", headers=admin).json()["offer_ids"])
+    n_hanako = len(client.get(f"/api/admin/users/{hanako['id']}/offers", headers=admin).json()["offer_ids"])
+    assert (n_taro, n_hanako) == (3, 3)  # 既存の1件も含めて均等
+    for oid in (doing["id"], done["id"]):
+        assert all(a["offer_id"] != oid for a in got)
+    # もう一度実行しても、未割り振りが無ければ何もしない
+    assert client.post("/api/admin/auto-assign", headers=admin).json()["assigned"] == []
+    # 一般ユーザーは実行できない
+    assert client.post("/api/admin/auto-assign", headers=login(client, "taro", "taropass1")).status_code == 403
+
+
+def test_confirmed_balance_per_user(client, admin):
+    u = make_user(client, admin)
+    assert u["confirmed_balance"] == 0
+    r = client.patch(f"/api/admin/users/{u['id']}", headers=admin, json={"confirmed_balance": 12345})
+    assert r.status_code == 200 and r.json()["confirmed_balance"] == 12345
+    assert client.get("/api/me", headers=login(client, "taro", "taropass1")).json()["confirmed_balance"] == 12345
+    assert client.patch(f"/api/admin/users/{u['id']}", headers=admin,
+                        json={"confirmed_balance": -1}).status_code == 422

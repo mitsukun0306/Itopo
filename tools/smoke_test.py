@@ -164,6 +164,10 @@ check("管理者画面: 登録された案件がすべて一覧に出る", admin
       str(admin_win.offer_table.rowCount()))
 hdrs = [admin_win.user_table.horizontalHeaderItem(i).text() for i in range(admin_win.user_table.columnCount())]
 check("管理者画面: ユーザーごとの目隠しオン/オフが見える", "目隠し" in hdrs, str(hdrs))
+check("管理者画面: ユーザーごとの確定済残高が見える", "確定済残高" in hdrs, str(hdrs))
+ohdrs = [admin_win.offer_table.horizontalHeaderItem(i).text() for i in range(admin_win.offer_table.columnCount())]
+check("管理者画面: 案件の状態（未着手・進行中・完了）が見える", "状態" in ohdrs, str(ohdrs))
+check("管理者画面: 自動割り振りのボタンがある", "自動割り振り" in admin_win.auto_assign_btn.text(), "")
 admin_win.close()
 
 # --- 一般ユーザー画面 ---
@@ -172,6 +176,7 @@ win.show()
 names = [win.list_widget.item(i).data(main.Qt.UserRole).name for i in range(win.list_widget.count())]
 check("ユーザー画面: 割り振られた案件だけがリストに出る",
       names == [o.name for o in test_offers] and hidden.name not in names, str(names))
+check("ユーザー画面: 確定済残高が表示される", "確定済残高: 0" in win.balance_label.text(), win.balance_label.text())
 labels = [b.text() for b in win.findChildren(main.QPushButton)]
 check("ユーザー画面: 追加・編集・削除などの管理機能が無い",
       not any(w in t for t in labels for w in ("追加", "編集", "削除", "割り振")), str(labels))

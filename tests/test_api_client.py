@@ -104,3 +104,19 @@ def test_site_and_login_info(server_url):
     site.submit_selector = "#go"
     assert admin.update_site(site).submit_selector == "#go"
     assert admin.delete_site(site.id)
+
+
+def test_auto_assign_status_and_balance(server_url):
+    admin = ApiClient(server_url)
+    admin.login("admin", "adminpass1")
+    taro = admin.create_user("taro", "taropass1", "太郎")
+    admin.create_user("test", "testpass1", "テスト")
+    a = admin.create_offer(Offer(name="A", url="https://a.jp/", selector="#b"))
+    b = admin.create_offer(Offer(name="B", url="https://b.jp/", selector="#b", status="in_progress"))
+    assert b.status == "in_progress"
+    got = admin.auto_assign()["assigned"]
+    assert got == [{"offer_id": a.id, "user_id": taro.id}]
+    assert admin.update_user(taro.id, confirmed_balance=500).confirmed_balance == 500
+    user = ApiClient(server_url)
+    user.login("taro", "taropass1")
+    assert user.me().confirmed_balance == 500

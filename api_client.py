@@ -25,6 +25,7 @@ class Offer:
     qr_selector: str = ""  # QRコード型で、QRコードの要素のセレクタ（空なら自動で探す）
     qr_image: str = ""  # 代替表示用に管理者が登録したQR画像（data URL）
     qr_image_enabled: bool = False  # オンならページを読み込まず qr_image をそのまま見せる
+    status: str = "todo"  # "todo"（未着手） / "in_progress"（進行中） / "done"（完了）
     logged_out_selector: str = ""  # サイトの「未ログインの目印」（サーバーが付ける。保存はしない）
     id: int | None = None
 
@@ -68,6 +69,7 @@ class User:
     role: str
     active: bool = True
     blind_enabled: bool = True  # 読み込み中などにボタン部分を目隠しで覆うか（管理者がユーザーごとに設定）
+    confirmed_balance: int = 0  # 確定済残高（管理者が設定）
 
     @property
     def is_admin(self) -> bool:
@@ -152,6 +154,14 @@ class ApiClient:
 
     def update_user(self, user_id: int, **changes) -> User:
         return User(**self._request("PATCH", f"/api/admin/users/{user_id}", changes))
+
+    def me(self) -> User:
+        self.user = User(**self._request("GET", "/api/me"))
+        return self.user
+
+    def auto_assign(self) -> dict:
+        """未割り振りの案件を均等に自動で割り振る。{"assigned": [{"offer_id", "user_id"}...], "message": ...}"""
+        return self._request("POST", "/api/admin/auto-assign")
 
     def get_assignments(self, user_id: int) -> list[int]:
         return self._request("GET", f"/api/admin/users/{user_id}/offers")["offer_ids"]
